@@ -29,4 +29,4 @@ Eine Instanz pro Taster und Licht. Der Taster muss als `sensor` die Zustände `p
 2. Instanz anlegen, Taster-Sensor und Licht wählen, den Helfer zuordnen.
 3. Schwellwert, Grenzen, Schrittweite und Tempo nur anpassen, wenn die Vorgaben nicht passen.
 
-`source_url` zeigt auf dieses private Repository. Home Assistant kann die Datei ohne Anmeldung nicht von GitHub nachladen. Aktualisieren heißt die Datei nach `blueprints/automation/bruns8234/` legen und die Blueprints neu laden.
+`source_url` zeigt auf die Datei in diesem öffentlichen Repository. Aktualisieren heißt in Home Assistant „Blueprint erneut importieren“.

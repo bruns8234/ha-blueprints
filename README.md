@@ -1,6 +1,6 @@
 # Home-Assistant-Blueprints
 
-Eigene Blueprints für diese Installation. Das Repository ist privat.
+Eigene Blueprints für diese Installation. Das Repository ist öffentlich, damit Home Assistant sie über die `source_url` importieren kann.
 
 | Ordner | Inhalt |
 | --- | --- |
@@ -15,4 +15,6 @@ Eigene Blueprints für diese Installation. Das Repository ist privat.
 
 Vorlage für die Rollladensteuerung ist [TheRealSimon42/ha-blueprints](https://github.com/TheRealSimon42/ha-blueprints), nur zum Lesen. Dorthin wird nicht gepusht.
 
-Auf der Home-Assistant-Instanz liegen eigene Blueprints unter `blueprints/automation/bruns8234/`. Das Repository ist privat, deshalb lädt Home Assistant Updates nicht ohne Anmeldung von GitHub. Die Datei wird dorthin kopiert, danach werden die Blueprints neu geladen.
+Auf der Home-Assistant-Instanz liegen eigene Blueprints unter `blueprints/automation/bruns8234/`. Aktualisieren heißt in Home Assistant „Blueprint erneut importieren“. Die `source_url` zeigt auf die Datei in diesem Repository.
+
+Eine von [TheRealSimon42/ha-blueprints](https://github.com/TheRealSimon42/ha-blueprints) übernommene Fassung nennt dort Herkunft und Lizenz.

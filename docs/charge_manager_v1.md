@@ -44,4 +44,4 @@ Solange der Fehler-Helfer an ist, startet kein neuer Zyklus und das Ladegerät g
 3. Optional den Ladestatus-Sensor und den Temperatursensor wählen.
 4. Optional unter Warnmeldung eine Benachrichtigung eintragen.
 
-`source_url` zeigt auf dieses private Repository. Home Assistant lädt die Datei ohne Anmeldung nicht von GitHub. Aktualisieren heißt die Datei nach `blueprints/automation/bruns8234/` legen und die Blueprints neu laden.
+`source_url` zeigt auf die Datei in diesem öffentlichen Repository. Aktualisieren heißt in Home Assistant „Blueprint erneut importieren“.
