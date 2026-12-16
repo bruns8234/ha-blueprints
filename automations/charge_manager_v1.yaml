@@ -4,7 +4,7 @@ blueprint:
     Das Nachladen erfolgt als Zyklus von <= 20% auf >= 80%. Dabei berücksichtigt der
     Lademanager ein Ladezeitfenster, außerhalb der festgelegten Zeiten wird der Lade-
     vorgang unterbrochen bzw. startet nicht. Zusätzlich gibt es noch eine Sicherheits-
-    überwachung, um Überhitzung bei fehlerhaften Akkus zu vermeiden. Dies Sicherheits-
+    überwachung, um Überhitzung bei fehlerhaften Akkus zu vermeiden. Diese Sicherheits-
     überwachung kann auf Wunsch auch Benachrichtigungen versenden."
   domain: automation
   author: bruns8234
@@ -24,16 +24,13 @@ blueprint:
       input:
         power_state_sensor:
           name: Ladestatus (optional)
-          description: 'Liefert information darüber in welchen \"Betriebszustand\" sich der Akku
-            befindet. Der Sensor könnte z.B. folgende Statuswerte liefern:
-            trickle_charge, charge, discharge, state_unknown
-            Ist dieser Sensor konfiguriert wird dieser Zustand während eines aktiven Ladezyklus
-            permanent überwacht. Er muss dann trickle_charge oder charge sein, hat er einen
-            anderen Zustand wird das als Fehler gewertet, der Ladezyklus sofort abgebrochen und
-            das Lademanagement in den Fehlerstatus geschaltet.
-            Zusätzlich wird, sofern konfiguriert, eine Warnmeldung versendet.
-            '
-          default: ""
+          description: >
+            Sensor für den Betriebszustand des Akkus, zum Beispiel trickle_charge,
+            charge, discharge oder state_unknown. Leer lassen, wenn keiner vorhanden ist.
+            Während eines Ladezyklus sind nur trickle_charge und charge erlaubt.
+            Jeder andere bekannte Zustand bricht den Zyklus ab, schaltet das Ladegerät
+            aus und setzt den Fehlerstatus. unavailable und unknown zählen nicht als Fehler.
+          default: []
           selector:
             entity:
               domain: sensor
@@ -48,49 +45,79 @@ blueprint:
 
     faulty_helper:
       name: Fehlerstatus-Helfer
-      description: Ein Schalter-Helfer (input_boolean), der den Zustand "Lademanager im Fehlerzustand" speichert.
+      description: >
+        input_boolean für "Lademanager im Fehlerzustand". Solange er an ist,
+        startet kein neuer Zyklus. Zum Quittieren ausschalten.
       selector:
         entity:
           domain: input_boolean
 
     cycle_helper:
       name: Ladezyklus-Helfer
-      description: Der Schalter-Helfer (input_boolean), der den Zustand "Laden aktiv" speichert.
+      description: input_boolean für "Laden angefordert". Bleibt über Pausen im Zeitfenster an, bis 80% erreicht sind oder ein Fehler abbricht.
       selector:
         entity:
           domain: input_boolean
 
     start_time_fixed:
       name: Feste Startzeit
-      description: Wird verwendet, wenn unten KEIN Dashboard-Helfer ausgewählt ist.
+      description: Wird verwendet, wenn unten kein Dashboard-Helfer ausgewählt ist.
       default: "08:00:00"
       selector:
         time: {}
 
     start_time_helper:
       name: Dashboard-Helfer Startzeit (optional)
-      description: Ein input_datetime-Helfer (nur Uhrzeit) für die Steuerung via Dashboard.
-      default: ""
+      description: Ein input_datetime-Helfer nur mit Uhrzeit. Leer lassen, um die feste Startzeit zu nutzen.
+      default: []
       selector:
         entity:
           domain: input_datetime
-          multiple: false
 
     end_time_fixed:
       name: Feste Endzeit
-      description: Wird verwendet, wenn unten KEIN Dashboard-Helfer ausgewählt ist.
+      description: Wird verwendet, wenn unten kein Dashboard-Helfer ausgewählt ist.
       default: "20:00:00"
       selector:
         time: {}
 
     end_time_helper:
       name: Dashboard-Helfer Endzeit (optional)
-      description: Ein input_datetime-Helfer (nur Uhrzeit) für die Steuerung via Dashboard.
-      default: ""
+      description: Ein input_datetime-Helfer nur mit Uhrzeit. Leer lassen, um die feste Endzeit zu nutzen.
+      default: []
       selector:
         entity:
           domain: input_datetime
-          multiple: false
+
+    safety:
+      name: Sicherheitsüberwachung
+      icon: mdi:thermometer-alert
+      input:
+        temperature_sensor:
+          name: Temperatursensor (optional)
+          description: Leer lassen, wenn keine Temperaturüberwachung gewünscht ist.
+          default: []
+          selector:
+            entity:
+              domain: sensor
+              device_class: temperature
+        max_temperature:
+          name: Höchsttemperatur
+          description: Ab diesem Wert bricht ein laufender Ladezyklus ab.
+          default: 45
+          selector:
+            number:
+              min: 0
+              max: 100
+              step: 1
+              unit_of_measurement: "°C"
+              mode: box
+        notify_action:
+          name: Warnmeldung (optional)
+          description: Wird nach einem Fehlerabbruch ausgeführt. Leer lassen, wenn keine Meldung gewünscht ist.
+          default: []
+          selector:
+            action: {}
 
 mode: restart
 
@@ -99,87 +126,143 @@ variables:
   end_helper: !input end_time_helper
   start_fixed: !input start_time_fixed
   end_fixed: !input end_time_fixed
-  charger: !input charger_switch
   power_state: !input power_state_sensor
-  soc: !input soc_sensor
-  
-  computed_start: "{{ states(start_helper) if start_helper != '' else start_fixed }}"
-  computed_end: "{{ states(end_helper) if end_helper != '' else end_fixed }}"
+  temp_sensor: !input temperature_sensor
+  max_temp: !input max_temperature
+  start_entity: "{{ start_helper if start_helper is string else '' }}"
+  end_entity: "{{ end_helper if end_helper is string else '' }}"
+  computed_start: "{{ states(start_entity) if start_entity != '' else start_fixed }}"
+  computed_end: "{{ states(end_entity) if end_entity != '' else end_fixed }}"
   current_time: "{{ now().strftime('%H:%M:00') }}"
-  is_in_window: "{{ computed_start <= current_time and current_time < computed_end }}"
+  is_in_window: >-
+    {% set start = computed_start %}
+    {% set end = computed_end %}
+    {% set now_t = current_time %}
+    {% if start < end %}
+      {{ start <= now_t < end }}
+    {% elif start > end %}
+      {{ now_t >= start or now_t < end }}
+    {% else %}
+      {{ false }}
+    {% endif %}
+  power_state_bad: >-
+    {% set ent = power_state if power_state is string else '' %}
+    {% if ent != '' %}
+      {% set st = states(ent) %}
+      {{ st not in ['unavailable', 'unknown', 'none', '', 'trickle_charge', 'charge'] }}
+    {% else %}
+      {{ false }}
+    {% endif %}
+  temp_high: >-
+    {% set ent = temp_sensor if temp_sensor is string else '' %}
+    {% if ent != '' %}
+      {% set raw = states(ent) %}
+      {% if raw in ['unavailable', 'unknown', 'none', ''] %}
+        {{ false }}
+      {% else %}
+        {{ raw | float(0) >= (max_temp | float(45)) }}
+      {% endif %}
+    {% else %}
+      {{ false }}
+    {% endif %}
 
 triggers:
-- trigger: numeric_state
-  entity_id: !input soc_sensor
-  below: 20
-  id: start_charging
+  - trigger: numeric_state
+    entity_id: !input soc_sensor
+    below: 20
+    id: start_charging
 
-- trigger: numeric_state
-  entity_id: !input soc_sensor
-  above: 79
-  id: stop_charging
+  - trigger: numeric_state
+    entity_id: !input soc_sensor
+    above: 79
+    id: stop_charging
 
-- trigger: time_pattern
-  minutes: /1
-  id: time_check
-  enabled: !input cycle_helper
+  - trigger: time_pattern
+    minutes: /1
+    id: time_check
+
+  - trigger: state
+    entity_id: !input power_state_sensor
+    id: power_state
+
+  - trigger: numeric_state
+    entity_id: !input temperature_sensor
+    above: !input max_temperature
+    id: temperature
 
 actions:
-- choose:
-  # FALL 1: Akku fällt unter 20%
-  - conditions:
-    - condition: trigger
-      id: start_charging
-    sequence:
-      # Zyklus-Merker setzen (ein Ladezyklus wurde gestartet)
-      - service: input_boolean.turn_on
-        target:
-          entity_id: !input cycle_helper
-      # Prüfen ob wir im Ladezeitfenster liegen?
-      - condition: template
-        value_template: "{{ is_in_window }}"
-      # Wenn ja (is_in_window == true) dann Ladegerät einschalten
-      - service: switch.turn_on
-        target:
-          entity_id: !input charger_switch
-
-  # FALL 2: Das Ladefenster beginnt ODER der Minuten-Check stellt fest, dass geladen werden muss
-  - conditions:
-      - condition: state
-        entity_id: !input cycle_helper
-        state: "on"
-      - condition: template
-        value_template: "{{ is_in_window }}"
-      - condition: or
-        conditions:
+  - choose:
+      - conditions:
+          - condition: state
+            entity_id: !input cycle_helper
+            state: "on"
           - condition: template
-            value_template: "{{ is_start_minute }}"
+            value_template: "{{ power_state_bad or temp_high }}"
+        sequence:
+          - action: switch.turn_off
+            target:
+              entity_id: !input charger_switch
+          - action: input_boolean.turn_off
+            target:
+              entity_id: !input cycle_helper
+          - action: input_boolean.turn_on
+            target:
+              entity_id: !input faulty_helper
+          - sequence: !input notify_action
+
+      - conditions:
+          - condition: trigger
+            id: start_charging
+          - condition: state
+            entity_id: !input faulty_helper
+            state: "off"
+          - condition: template
+            value_template: "{{ not power_state_bad and not temp_high }}"
+        sequence:
+          - action: input_boolean.turn_on
+            target:
+              entity_id: !input cycle_helper
+          - condition: template
+            value_template: "{{ is_in_window }}"
+          - action: switch.turn_on
+            target:
+              entity_id: !input charger_switch
+
+      - conditions:
+          - condition: trigger
+            id: stop_charging
+        sequence:
+          - action: switch.turn_off
+            target:
+              entity_id: !input charger_switch
+          - action: input_boolean.turn_off
+            target:
+              entity_id: !input cycle_helper
+
+      - conditions:
+          - condition: state
+            entity_id: !input cycle_helper
+            state: "on"
+          - condition: template
+            value_template: "{{ not is_in_window }}"
+        sequence:
+          - action: switch.turn_off
+            target:
+              entity_id: !input charger_switch
+
+      - conditions:
+          - condition: state
+            entity_id: !input faulty_helper
+            state: "off"
+          - condition: state
+            entity_id: !input cycle_helper
+            state: "on"
           - condition: state
             entity_id: !input charger_switch
             state: "off"
-    sequence:
-      - service: switch.turn_on
-        target:
-          entity_id: !input charger_switch
-
-  # FALL 3: Das Zeitfenster endet (Exakte End-Minute erreicht)
-  - conditions:
-      - condition: template
-        value_template: "{{ is_end_minute }}"
-    sequence:
-      - service: switch.turn_off
-        target:
-          entity_id: !input charger_switch
-
-  # FALL 4: Der Akku ist bei 80% angekommen (Zyklus regulär beendet)
-  - conditions:
-      - condition: trigger
-        id: stop_charging
-    sequence:
-      - service: switch.turn_off
-        target:
-          entity_id: !input charger_switch
-      - service: input_boolean.turn_off
-        target:
-          entity_id: !input cycle_helper
-
+          - condition: template
+            value_template: "{{ is_in_window and not power_state_bad and not temp_high }}"
+        sequence:
+          - action: switch.turn_on
+            target:
+              entity_id: !input charger_switch
