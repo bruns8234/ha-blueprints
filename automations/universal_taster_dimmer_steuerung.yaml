@@ -1,0 +1,145 @@
+blueprint:
+  name: "Universeller Taster-Dimmer (Press/Release)"
+  description: "Steuert einen Dimmer für Beleuchtung mit einem einzelnen Taster über press/release. Ein- und Ausschalten bei kurzem Tastendruck, Anpassen der Helligkeit bei langem Tastendruck (inkl. automatischem Hochdimmen aus dem Aus-Zustand)."
+  domain: automation
+  author: bruns8234
+  source_url: https://github.com/bruns8234/ha-blueprints/blob/main/automations/universal_taster_dimmer_steuerung.yaml
+  homeassistant:
+    min_version: 2024.10.0
+  input:
+    action_sensor:
+      name: Action- oder Tastsensor
+      description: Der Sensor, der die Ereignisse press und release liefert.
+      selector:
+        entity:
+          domain: sensor
+    target_light:
+      name: Ziel-Licht oder Leuchtengruppe
+      description: Das zu steuernde Licht (bitte direkt die Entität auswählen).
+      selector:
+        entity:
+          domain: light
+    dimm_helper:
+      name: Dimmrichtungs-Helfer (Pflichtfeld)
+      description: Ein Umschalter-Helfer (input_boolean), der sich die Richtung merkt. Muss vorher unter Helfer angelegt werden.
+      selector:
+        entity:
+          domain: input_boolean
+    hold_threshold_ms:
+      name: Schwellwert für langen Tastendruck (Millisekunden)
+      description: Ab dieser Haltezeit wechselt der Taster vom Ein-/Ausschalten in den Dimm-Modus.
+      default: 400
+      selector:
+        number:
+          min: 150
+          max: 1500
+          step: 50
+          unit_of_measurement: "ms"
+    min_brightness:
+      name: Minimale Helligkeit (%)
+      description: Unter diesen Wert wird beim Dimmen nicht gegangen.
+      default: 5
+      selector:
+        number:
+          min: 1
+          max: 50
+          step: 1
+          unit_of_measurement: "%"
+    max_brightness:
+      name: Maximale Helligkeit (%)
+      description: Über diesen Wert wird beim Dimmen nicht hinausgegangen.
+      default: 95
+      selector:
+        number:
+          min: 50
+          max: 100
+          step: 1
+          unit_of_measurement: "%"
+    step_percent:
+      name: Dimm-Schrittweite (%)
+      description: Um wie viel Prozent sich die Helligkeit pro Schritt ändern soll.
+      default: 5
+      selector:
+        number:
+          min: 1
+          max: 20
+          step: 1
+          unit_of_measurement: "%"
+    step_delay_ms:
+      name: Schrittverzögerung (Millisekunden)
+      description: Wie schnell die Dimm-Schritte aufeinander folgen sollen (kleiner = schneller).
+      default: 200
+      selector:
+        number:
+          min: 50
+          max: 1000
+          step: 50
+          unit_of_measurement: "ms"
+
+variables:
+  var_light: !input target_light
+  var_helper: !input dimm_helper
+  var_step: !input step_percent
+  var_min: !input min_brightness
+  var_max: !input max_brightness
+
+mode: restart
+triggers:
+  - trigger: state
+    entity_id: !input action_sensor
+    to: "press"
+
+actions:
+  # Konfigurierte Zeit auf das Loslassen (release) warten
+  - wait_for_trigger:
+      - trigger: state
+        entity_id: !input action_sensor
+        to: "release"
+    timeout:
+      milliseconds: !input hold_threshold_ms
+
+  - if:
+      # --- FALL 1: Kurzer Tastendruck (< Schwellwert -> release kam rechtzeitig) ---
+      - condition: template
+        value_template: "{{ wait.trigger is not none }}"
+    then:
+      - action: light.toggle
+        target:
+          entity_id: !input target_light
+    else:
+      # --- FALL 2: Langer Tastendruck (> Schwellwert) ---
+      # Wenn das Licht aus ist, Helfer erzwingen auf "on" (Hochdimmen) setzen
+      - if:
+          - condition: state
+            entity_id: !input target_light
+            state: "off"
+        then:
+          - action: input_boolean.turn_on
+            target:
+              entity_id: !input dimm_helper
+
+      # Dimmen solange press aktiv ist
+      - repeat:
+          while:
+            - condition: state
+              entity_id: !input action_sensor
+              state: "press"
+          sequence:
+            - action: light.turn_on
+              target:
+                entity_id: !input target_light
+              data:
+                brightness_pct: >
+                  {% set current_bri = state_attr(var_light, 'brightness') | default(0, true) | float / 2.55 %}
+                  {% set step = var_step | int %}
+                  {% set min_b = var_min | int %}
+                  {% set max_b = var_max | int %}
+                  {% set dir = 1 if is_state(var_helper, 'on') else -1 %}
+                  {{ ([ [current_bri + (step * dir), min_b] | max, max_b] | min) | round(0) | int }}
+            - delay:
+                milliseconds: !input step_delay_ms
+
+      # Nach Beenden des Dimmvorgangs (sobald release eintrifft) die Dimmrichtung umkehren
+      - action: input_boolean.toggle
+        target:
+          entity_id: !input dimm_helper
