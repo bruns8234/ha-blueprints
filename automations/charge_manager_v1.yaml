@@ -18,7 +18,6 @@ blueprint:
       selector:
         entity:
           domain: sensor
-          state_class: measurement
     charge_monitoring:
       name: Ladeüberwachung
       input:
