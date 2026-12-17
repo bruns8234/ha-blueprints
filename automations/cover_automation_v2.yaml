@@ -1,0 +1,3959 @@
+blueprint:
+  name: s42 - Intelligente Rollladensteuerung V2 mit Sonderprogramm
+  description: >
+    Steuert einen einzelnen Rollladen anhand "seines" Fensters: morgendliches Öffnen,
+    Reaktion auf gekippte/geöffnete Fenster inkl. Rückfahr-Logik, Nachtmodus, Sturmschutz,
+    automatische Beschattung anhand des Sonnenstands (Sonnenschutz, optional mit Filter
+    nach Wetterlage oder Helligkeit), Sonnenheizen (das Gegenteil: öffnet in der Heizperiode
+    heruntergelassene/vergessene Rollläden bei Sonne und Kälte) sowie ein Moskito-Modus,
+    der beim Öffnen des Fensters nach Sonnenuntergang die Lichter im Raum ausschaltet.
+
+
+    Pro Fenster/Rollladen wird eine eigene Automation aus diesem Blueprint erstellt.
+    Gemeinsame Helfer (z.B. das input_datetime für morgens oder der Nachtmodus-Helfer)
+    werden einfach in allen Instanzen identisch ausgewählt.
+
+
+    Diese Fassung basiert auf der Rollladensteuerung V2 von TheRealSimon42
+    (https://github.com/TheRealSimon42/ha-blueprints). Das Vorlagen-Repository
+    enthält keine Lizenzdatei. Urheber der Vorlage bleibt TheRealSimon42.
+    Ergänzt ist ein optionales Sonderprogramm: eine abweichende Abendposition
+    und eine zweite Schließzeit. Leere Felder ändern das Verhalten der Vorlage nicht.
+
+
+    📖 [Dokumentation der Vorlage](https://github.com/TheRealSimon42/ha-blueprints/blob/main/docs/cover_automation_v2.md)
+    📖 [Sonderprogramm](https://github.com/bruns8234/ha-blueprints/blob/main/docs/cover_automation_v2.md)
+  domain: automation
+  author: TheRealSimon42
+  homeassistant:
+    min_version: "2026.11.0"
+  source_url: https://github.com/bruns8234/ha-blueprints/blob/main/automations/cover_automation_v2.yaml
+  input:
+    assignment_section:
+      name: Zuordnung
+      description: >
+        Der Rollladen und der zugehörige Fenstersensor. Nur der Rollladen ist
+        ein Pflichtfeld — ohne Fenstersensor entfallen lediglich die
+        fensterbezogenen Funktionen.
+      icon: mdi:vector-link
+      input:
+        cover:
+          name: Rollladen
+          description: Der Rollladen, den diese Automation steuert.
+          selector:
+            entity:
+              domain: cover
+        window_sensor:
+          name: Fenstersensor (optional)
+          description: >
+            Der Fensterkontakt zu diesem Rollladen. Unterstützt werden klassische
+            binäre Fensterkontakte (offen/geschlossen) ebenso wie
+            Drei-Zustands-Sensoren mit offen/gekippt/geschlossen. Hinweis: Binäre
+            Kontakte erscheinen in der Auswahl nur mit passender Geräteklasse
+            (Tür, Fenster, Öffnung oder Garagentor) — die lässt sich in den
+            Einstellungen der Entität nachrüsten.
+            Kann bei festverglasten Fenstern ohne Kontakt leer bleiben: Alle
+            Zeit-, Sonnen- und Sturm-Funktionen laufen dann ganz normal, nur die
+            fensterbezogenen Features (Fenster-Interaktion, Benachrichtigungen,
+            Moskito-Modus, Lüftungs-Rücksichten) bleiben aus.
+          default: []
+          selector:
+            entity:
+              filter:
+                - domain: binary_sensor
+                  device_class:
+                    - door
+                    - window
+                    - opening
+                    - garage_door
+                - domain: sensor
+    morning_section:
+      name: Morgens öffnen
+      description: Einstellungen für das automatische Öffnen am Morgen.
+      icon: mdi:weather-sunset-up
+      collapsed: true
+      input:
+        morning_enabled:
+          name: Morgens öffnen aktivieren
+          default: true
+          selector:
+            boolean: {}
+        morning_time:
+          name: Uhrzeit für morgendliches Hochfahren
+          description: >
+            Ein input_datetime-Helfer mit der Uhrzeit für das Hochfahren
+            (erforderlich, wenn "Morgens öffnen" aktiviert ist).
+            Wichtig: einen Helfer, der NUR eine Uhrzeit enthält (ohne Datum) —
+            ein Datum+Uhrzeit-Helfer feuert nur ein einziges Mal an genau diesem
+            Datum und danach nie wieder. In allen Blueprint-Instanzen denselben
+            Helfer auswählen. Ist zusätzlich "Mit dem Sonnenaufgang öffnen"
+            aktiviert, wird diese Uhrzeit zur Untergrenze ("frühestens ab").
+          default: []
+          visible:
+            field: morning_enabled
+            value: true
+          selector:
+            entity:
+              domain: input_datetime
+        morning_time_weekend:
+          name: Abweichende Uhrzeit an freien Tagen (optional)
+          description: >
+            Ein zweiter input_datetime-Helfer (nur Uhrzeit, ohne Datum), z.B. für
+            später ausschlafen am Wochenende. An freien Tagen ersetzt er die Uhrzeit
+            oben, überall wo sie wirkt: beim Öffnen zur Uhrzeit, als
+            "frühestens ab" für Sonnenaufgang und Bewegung und beim Nachholen am
+            Ende des Nachtmodus. Freie Tage sind Samstag und Sonntag, oder mit dem
+            Arbeitstag-Sensor (nächstes Feld) jeder Tag, an dem er "aus" meldet.
+            Leer lassen = die Uhrzeit oben gilt an allen Tagen (bisheriges
+            Verhalten). Ist der Helfer nicht verfügbar, gilt ebenfalls die Uhrzeit
+            oben.
+          default: []
+          visible:
+            field: morning_enabled
+            value: true
+          selector:
+            entity:
+              domain: input_datetime
+        morning_workday_sensor:
+          name: Arbeitstag-Sensor für die Uhrzeit an freien Tagen (optional)
+          description: >
+            Nur zusammen mit dem Feld davor: Ein Sensor, der an Arbeitstagen "an"
+            und an freien Tagen "aus" meldet, z.B. der binary_sensor der
+            Workday-Integration (kennt auch Feiertage). Schulferien oder Urlaub
+            lassen sich mit einem eigenen Template-Binärsensor oder einem
+            input_boolean abbilden. Leer lassen = freie Tage sind Samstag und
+            Sonntag. Ist der Sensor nicht verfügbar, gilt ebenfalls Samstag und
+            Sonntag.
+          default: []
+          visible:
+            field: morning_enabled
+            value: true
+          selector:
+            entity:
+              filter:
+                - domain: binary_sensor
+                - domain: input_boolean
+        morning_use_sun:
+          name: Mit dem Sonnenaufgang öffnen
+          description: >
+            Wenn aktiviert, öffnet der Rollladen zum Sonnenaufgang (plus/minus
+            Verschiebung, nächstes Feld) — aber nie vor der oben eingestellten
+            Uhrzeit. Es gilt also der SPÄTERE der beiden Zeitpunkte: Im Sommer
+            schützt die Uhrzeit vor dem 5-Uhr-Sonnenaufgang, im Winter wartet
+            das Öffnen auf die tatsächliche Helligkeit. Ohne gesetzte Uhrzeit
+            zählt allein der Sonnenaufgang. Ein aktiver Nachtmodus hat Vorrang —
+            liegt der Öffnungszeitpunkt noch im Nacht-Block, wird beim Ende des
+            Nachtmodus nachgeholt.
+          default: false
+          visible:
+            field: morning_enabled
+            value: true
+          selector:
+            boolean: {}
+        morning_sun_offset:
+          name: Verschiebung zum Sonnenaufgang
+          description: >
+            Verschiebt das sonnenaufgangs-gesteuerte Öffnen in Minuten:
+            negative Werte öffnen vor, positive nach dem Sonnenaufgang.
+          default: 0
+          visible:
+            - field: morning_enabled
+              value: true
+            - field: morning_use_sun
+              value: true
+          selector:
+            number:
+              min: -120
+              max: 120
+              step: 5
+              mode: slider
+              unit_of_measurement: min
+        morning_latest:
+          name: Spätestens öffnen um
+          description: >
+            Obergrenze für "Mit dem Sonnenaufgang öffnen": Liegt der
+            Sonnenaufgang (plus Verschiebung) später, z.B. im Winter, öffnet der
+            Rollladen spätestens zu dieser Uhrzeit. Liegt sie vor oder gleich der
+            Uhrzeit für morgendliches Hochfahren, gilt die Uhrzeit. 00:00:00 =
+            keine Obergrenze (Standard).
+          default: "00:00:00"
+          visible:
+            - field: morning_enabled
+              value: true
+            - field: morning_use_sun
+              value: true
+          selector:
+            time: {}
+        morning_motion_sensor:
+          name: Morgens nur bei Bewegung öffnen (optional)
+          description: >
+            Für selten genutzte Räume (Gästezimmer, Hobbyraum): Ist hier ein
+            Bewegungs-/Präsenzsensor ausgewählt, öffnet der Rollladen morgens
+            NICHT automatisch zur Uhrzeit, sondern erst bei der ersten Bewegung
+            im Raum — frühestens zur eingestellten Uhrzeit bzw. nach
+            Sonnenaufgang und nur solange der Rollladen noch geschlossen ist.
+            Wird der Raum den ganzen Tag nicht betreten, bleibt er unten.
+            Leer lassen für normales zeitgesteuertes Öffnen.
+          default: []
+          visible:
+            field: morning_enabled
+            value: true
+          selector:
+            entity:
+              filter:
+                - domain: binary_sensor
+                  device_class:
+                    - motion
+                    - occupancy
+                    - presence
+        # Optionaler Helfer, um den Tages-Status "heute bereits durch Bewegung geöffnet"
+        # neustartsicher zu speichern.
+        morning_motion_status_helper:
+          name: Status-Helfer für Bewegungs-Öffnen (optional)
+          description: >
+            Mit einem eigenen Helfer pro Rollladen öffnet er bei Bewegung nur
+            einmal pro Tag. Schließt du danach von Hand, bleibt er bei der
+            nächsten Bewegung zu. Ein Text-Helfer (input_text, mindestens
+            10 Zeichen möglich, ohne festen Startwert) merkt sich das Datum
+            im Format JJJJ-MM-TT, auch wenn Home Assistant um Mitternacht
+            aus ist. Ein Schalter (input_boolean) wird wie bisher um 00:00 Uhr
+            zurückgesetzt. Ohne Helfer kann jede weitere Bewegung erneut öffnen.
+          default: []
+          visible:
+            field: morning_enabled
+            value: true
+          selector:
+            entity:
+              filter:
+                - domain: input_boolean
+                - domain: input_text
+        morning_position:
+          name: Zielposition für morgens
+          description: >
+            Die Position (in %), auf die der Rollladen morgens fährt. Es wird nur
+            gefahren, wenn der Rollladen geschlossener ist als diese Position.
+          default: 100
+          visible:
+            field: morning_enabled
+            value: true
+          selector:
+            number:
+              min: 0
+              max: 100
+              step: 1
+              mode: slider
+              unit_of_measurement: "%"
+        morning_soft_duration:
+          name: Sanftes Öffnen über
+          description: >
+            Sanftes Wecken, z.B. fürs Schlafzimmer: Statt in einem Zug fährt der
+            Rollladen in Schritten von der aktuellen Position zur Zielposition,
+            gleichmäßig über diese Dauer verteilt (Schritte von mindestens 5 %,
+            höchstens einer pro Minute — der erste zur Weckzeit, der letzte genau
+            auf die Zielposition). Das sanfte Öffnen bricht ab und der Rest wird
+            nicht mehr gefahren, wenn der Rollladen zwischendurch von Hand bewegt
+            wird, Sturm aufkommt, die Automation pausiert, der Nachtmodus wieder
+            eingeschaltet, das Fenster geöffnet/gekippt wird oder die Beschattung
+            einsetzt. Braucht einen
+            Rollladen mit Positionsangabe — ohne wird wie bisher in einem Zug
+            geöffnet. Das Öffnen bei Bewegung (siehe oben) fährt immer in einem
+            Zug, dann ist ja schon jemand im Raum. 0 = in einem Zug öffnen
+            (bisheriges Verhalten).
+          default: 0
+          visible:
+            field: morning_enabled
+            value: true
+          selector:
+            number:
+              min: 0
+              max: 60
+              step: 1
+              mode: slider
+              unit_of_measurement: Minuten
+        morning_random_delay:
+          name: Zufällige Verzögerung (max.)
+          description: >
+            Der Rollladen öffnet zufällig zwischen 0 und dieser Anzahl Minuten
+            später als eingestellt, nur später, nie früher. Jeder Rollladen würfelt
+            jeden Morgen neu: Bei Abwesenheit wirkt das Haus bewohnt
+            (Anwesenheitssimulation), und mehrere Rollläden fahren nicht exakt
+            gleichzeitig los. Gilt für Uhrzeit, Sonnenaufgang und das Ende des
+            Nachtmodus; das Öffnen bei Bewegung reagiert immer sofort. Nach der
+            Wartezeit wird neu geprüft: Ist die Automatik inzwischen pausiert, der
+            Nachtmodus wieder an oder hat die Beschattung begonnen, entfällt das
+            Öffnen; Sturm und Frostschutz gelten wie sonst auch. Hinweis: Startet
+            Home Assistant während der Wartezeit neu oder wird die Automation
+            gespeichert, entfällt das Öffnen an diesem Tag. 0 = sofort (bisheriges
+            Verhalten).
+          default: 0
+          visible:
+            field: morning_enabled
+            value: true
+          selector:
+            number:
+              min: 0
+              max: 60
+              step: 1
+              mode: slider
+              unit_of_measurement: Minuten
+        restart_catch_up:
+          name: Morgens nach einem Neustart öffnen
+          description: >
+            Prüft eine Minute nach dem Start von Home Assistant, ob die heutige
+            Öffnungszeit beim Start schon vorbei war und höchstens zwei Stunden
+            zurückliegt. Öffnet dann einmal bis zur Zielposition, auch wenn du
+            den Rollladen vor dem Neustart absichtlich geschlossen hattest.
+            Bei aktivem Nachtmodus, Pause, Sturm, Alarm, Beschattung, Sonnenheizen
+            oder offenem Fenster entfällt die Fahrt. Nur für Rollläden mit
+            verlässlicher Positionsmeldung und ohne Bewegungsmodus, sanftes
+            Öffnen oder Zufallsverzögerung. Schließt nie.
+          default: false
+          visible:
+            field: morning_enabled
+            value: true
+          selector:
+            boolean: {}
+    window_interaction_section:
+      name: Fenster-Interaktion
+      description: Wie der Rollladen auf geöffnete oder gekippte Fenster reagiert.
+      icon: mdi:window-open-variant
+      collapsed: true
+      input:
+        tilted_position:
+          name: Zielposition für gekipptes Fenster
+          description: >
+            Die Position (in %), auf die der Rollladen fährt, wenn das Fenster gekippt
+            wird. Es wird nur gefahren, wenn der Rollladen geschlossener ist.
+          default: 20
+          selector:
+            number:
+              min: 0
+              max: 100
+              step: 1
+              mode: slider
+              unit_of_measurement: "%"
+        reclose_timeout:
+          name: Zeitfenster für automatisches Zurückfahren
+          description: >
+            Wird das Fenster innerhalb dieser Zeit wieder geschlossen, fährt der
+            Rollladen in seine Ausgangsposition zurück — außer eine Automatik-Fahrt
+            (Morgens öffnen, Ende der Beschattung, Sonnenheizen) hat ihn
+            inzwischen bewegt, dann bleibt er, wo er ist.
+          default: 30
+          selector:
+            number:
+              min: 1
+              max: 120
+              step: 1
+              mode: slider
+              unit_of_measurement: Minuten
+        force_close:
+          name: Schließen erzwingen
+          description: >
+            Wenn aktiviert, wird der Rollladen nach Ablauf des Zeitfensters immer
+            geschlossen, auch wenn das Fenster noch offen ist.
+            ⚠️ Achtung: Aussperr-Gefahr!
+          default: false
+          selector:
+            boolean: {}
+        treat_open_as_tilted:
+          name: Öffnen wie Kippen behandeln
+          description: >
+            Für Fenster mit einfachem binärem Kontakt (nur offen/geschlossen), die
+            im Alltag praktisch immer nur gekippt werden — z.B. das Badfenster.
+            Wenn aktiviert, wird jedes "offen" wie "gekippt" behandelt: Der
+            Rollladen fährt beim Öffnen auf die Kipp-Position statt komplett auf,
+            auch der Nachtmodus nutzt die Kipp-Position, und die Beschattung läuft
+            weiter (mit der Kipp-Position als Lüftungsspalt), statt bei offenem
+            Fenster zu pausieren. Benachrichtigungen melden weiterhin "offen" —
+            das entspricht dem, was der Sensor tatsächlich sieht.
+          default: false
+          selector:
+            boolean: {}
+    window_geometry_section:
+      name: Fenstergeometrie & Sonnenausrichtung
+      description: >
+        Ausrichtung, Sichtfeld und Sonnenhöhen-Grenzen des Fensters. Diese Werte
+        bestimmen, wann die Sonne geometrisch "ins Fenster scheint" — sowohl für den
+        Sonnenschutz (Beschattung) als auch für Sonnenheizen. Wird nur eines der beiden
+        Features genutzt, müssen die Werte trotzdem hier gesetzt werden. Hier steht auch der gemeinsame
+        Außentemperatur-Sensor für beide Features.
+
+
+        Zur Bedeutung von Ausrichtung und Sichtfeld:
+
+        ![Erklärgrafik Sichtfeld](https://cdn.jsdelivr.net/gh/TheRealSimon42/ha-blueprints@main/images/sichtfeld_beschattung.svg)
+      icon: mdi:sun-compass
+      collapsed: true
+      input:
+        window_azimuth:
+          name: Ausrichtung des Fensters
+          description: >
+            Himmelsrichtung, in die das Fenster zeigt, in Grad
+            (0 = Nord, 90 = Ost, 180 = Süd, 270 = West).
+          default: 180
+          selector:
+            number:
+              min: 0
+              max: 359
+              step: 1
+              mode: slider
+              unit_of_measurement: °
+        shading_fov_left:
+          name: Sichtfeld links
+          description: >
+            Wie weit die Sonne seitlich links von der Fensterausrichtung stehen darf
+            und noch als "scheint ins Fenster" gilt. 90° ist das geometrische Maximum —
+            die Sonne steht dann genau in der Fassadenebene und kann das Fenster gerade
+            noch treffen. Nur verkleinern, wenn auf dieser Seite ein Hindernis die Sonne
+            blockiert (tiefe Laibung, Balkon, Nachbarhaus). Links/rechts gilt von innen
+            am Fenster stehend mit Blick nach draußen — bei einem Südfenster ist links
+            die Vormittagsseite (Osten).
+          default: 90
+          selector:
+            number:
+              min: 0
+              max: 90
+              step: 1
+              mode: slider
+              unit_of_measurement: °
+        shading_fov_right:
+          name: Sichtfeld rechts
+          description: >
+            Wie Sichtfeld links, nur rechts der Fensterausrichtung — bei einem
+            Südfenster die Nachmittags-/Abendseite (Westen).
+          default: 90
+          selector:
+            number:
+              min: 0
+              max: 90
+              step: 1
+              mode: slider
+              unit_of_measurement: °
+        shading_min_elevation:
+          name: Minimale Sonnenhöhe
+          description: >
+            Unterhalb dieser Sonnenhöhe (Elevation in Grad) gilt die Sonne als nicht
+            "im Fenster" (weder für Sonnenschutz noch für Sonnenheizen), z.B. weil
+            Nachbargebäude oder Bäume die tiefe Sonne ohnehin blockieren.
+          default: 0
+          selector:
+            number:
+              min: 0
+              max: 45
+              step: 1
+              mode: slider
+              unit_of_measurement: °
+        shading_max_elevation:
+          name: Maximale Sonnenhöhe
+          description: >
+            Oberhalb dieser Sonnenhöhe (Elevation in Grad) gilt die Sonne als nicht
+            "im Fenster" (weder für Sonnenschutz noch für Sonnenheizen) — für
+            Fenster mit Vordach, Balkon, Dachüberstand oder tiefer Laibung darüber,
+            die die steile Mittagssonne ohnehin abschatten. Steigt die Sonne über
+            diesen Wert, endet eine laufende Beschattung regulär und beginnt neu,
+            sobald die Sonne wieder darunter sinkt. Muss über der minimalen
+            Sonnenhöhe liegen, sonst scheint die Sonne rechnerisch nie ins Fenster.
+            90° = keine Einschränkung (bisheriges Verhalten).
+          default: 90
+          selector:
+            number:
+              min: 0
+              max: 90
+              step: 1
+              mode: slider
+              unit_of_measurement: °
+        shading_temp_sensor:
+          name: Außentemperatur-Sensor (optional)
+          description: >
+            Optionaler Temperatursensor für die Temperatur-Bedingung von
+            Sonnenschutz und Sonnenheizen. Wenn leer, wird die Temperatur der
+            Wetter-Entität aus dem Sturmschutz-Abschnitt verwendet — eines von
+            beiden muss gesetzt sein, sonst starten Beschattung und Sonnenheizen nie
+            (Ausnahme: Beschattung mit "Unabhängig von der Außentemperatur beschatten").
+          default: []
+          selector:
+            entity:
+              domain: sensor
+              device_class: temperature
+    shading_section:
+      name: Sonnenschutz (Beschattung)
+      description: >
+        Fährt den Rollladen anhand des Sonnenstands automatisch so weit herunter, dass
+        die Sonne höchstens bis zur eingestellten Tiefe in den Raum scheint — und wieder
+        hoch, sobald die Sonne nicht mehr ins Fenster scheint oder es abgekühlt ist.
+        Sehr schräg einfallende Sonne wird dabei automatisch berücksichtigt: je flacher
+        der Winkel, desto weiter oben bleibt der Rollladen. Wird der Rollladen während
+        der Beschattung manuell verfahren, erkennt die Automation das und lässt ihn bis
+        zum Beschattungs-Ende (oder für eine einstellbare Dauer) in Ruhe. Ausrichtung
+        und Sichtfeld werden im Abschnitt "Fenstergeometrie & Sonnenausrichtung"
+        eingestellt. Die übrigen Felder erscheinen, sobald der Sonnenschutz aktiviert ist.
+        ⚠️ Benötigt einen eigenen input_boolean-Helfer pro Fenster als Status-Speicher.
+      icon: mdi:sun-wireless
+      collapsed: true
+      input:
+        shading_enabled:
+          name: Sonnenschutz aktivieren
+          description: >
+            Benötigt zwingend den Status-Helfer (nächstes Feld) sowie die Werte im
+            Abschnitt "Fenstergeometrie & Sonnenausrichtung". Fehlt der Helfer,
+            erinnert eine dauerhafte Benachrichtigung in Home Assistant daran.
+          default: false
+          selector:
+            boolean: {}
+        shading_status_helper:
+          name: Status-Helfer (input_boolean)
+          description: >
+            Erforderlich für den Sonnenschutz: ein input_boolean-Helfer NUR für dieses
+            Fenster. Er merkt sich, ob die Beschattung aktiv ist, damit der Rollladen
+            danach zuverlässig wieder geöffnet wird (auch über Neustarts hinweg).
+          default: []
+          visible:
+            field: shading_enabled
+            value: true
+          selector:
+            entity:
+              domain: input_boolean
+        shading_illuminance_sensor:
+          name: Helligkeitssensor (optional)
+          description: >
+            Ein Sensor in Lux. Die Beschattung kann starten, wenn es hell
+            genug ist oder eine ausgewählte Wetterlage zutrifft. Sonnenstand,
+            Temperatur und Freigabe gelten weiter. Fällt eine Quelle aus,
+            zählt die andere. Ohne gültige Werte hält dieser Filter die
+            aktuelle Position. Leer lassen für das bisherige Verhalten.
+          default: []
+          visible:
+            field: shading_enabled
+            value: true
+          selector:
+            entity:
+              domain: sensor
+              device_class: illuminance
+        shading_illuminance_threshold:
+          name: Helligkeit für die Beschattung
+          description: >
+            Ab diesem Messwert darf die Beschattung beginnen und der Sonne
+            folgen. Gilt nur mit ausgewähltem Helligkeitssensor.
+          default: 10000
+          visible:
+            field: shading_enabled
+            value: true
+          selector:
+            number:
+              min: 1
+              max: 200000
+              step: 1
+              mode: box
+              unit_of_measurement: lx
+        shading_illuminance_hysteresis:
+          name: Helligkeits-Hysterese
+          description: >
+            So weit muss der Messwert unter die Schwelle sinken, damit die
+            Beschattung endet. Bei 10.000 lx und 2.000 lx Hysterese endet
+            sie bei 8.000 lx, sofern keine passende Wetterlage sie weiter
+            erlaubt. Wähle einen kleineren Abstand als die Schwelle, sonst
+            endet die Beschattung durch Helligkeit erst bei 0 lx.
+          default: 2000
+          visible:
+            field: shading_enabled
+            value: true
+          selector:
+            number:
+              min: 0
+              max: 200000
+              step: 1
+              mode: box
+              unit_of_measurement: lx
+        shading_weather_states:
+          name: Wetterlagen für Beschattung (optional)
+          description: >
+            Wähle die Wetterlagen aus, bei denen beschattet werden darf.
+            Mit Helligkeitssensor genügt auch ein ausreichend hoher Lux-Wert.
+            Ohne Wetter-Entität (siehe Sturmschutz) oder ohne Auswahl bleibt
+            die Wetterlage unberücksichtigt.
+          default: []
+          visible:
+            field: shading_enabled
+            value: true
+          selector:
+            select:
+              multiple: true
+              mode: list
+              options:
+                - value: sunny
+                  label: "☀️ Sonnig"
+                - value: partlycloudy
+                  label: "⛅ Teilweise bewölkt"
+                - value: cloudy
+                  label: "☁️ Bewölkt"
+                - value: clear-night
+                  label: "🌙 Klare Nacht"
+                - value: fog
+                  label: "🌫️ Nebel"
+                - value: windy
+                  label: "💨 Windig"
+                - value: windy-variant
+                  label: "💨 Windig mit Wolken"
+                - value: rainy
+                  label: "🌧️ Regnerisch"
+                - value: pouring
+                  label: "🌧️ Starkregen"
+                - value: lightning
+                  label: "⛈️ Gewitter"
+                - value: lightning-rainy
+                  label: "⛈️ Gewitter mit Regen"
+                - value: hail
+                  label: "🌨️ Hagel"
+                - value: snowy
+                  label: "❄️ Schnee"
+                - value: snowy-rainy
+                  label: "🌨️ Schneeregen"
+                - value: exceptional
+                  label: "⚠️ Außergewöhnlich"
+        shading_enable_entity:
+          name: Freigabe-Entität für die Beschattung (optional)
+          description: >
+            Beschattet wird nur, wenn diese Entität "on" ist — der universelle
+            Haken für eigene Zusatzbedingungen: PV-Überschuss, Helligkeit
+            (Lux-Schwelle), Anwesenheit auf der Terrasse, Raumtemperatur …
+            einfach als Template-Binärsensor oder Helfer abbilden und hier
+            auswählen (Beispiele in der Doku). Mit einem Zeitplan-Helfer
+            kannst du die Beschattung z. B. nur werktags freigeben.
+            Steht die Freigabe länger als 10 Minuten auf "aus", endet
+            die Beschattung bei der nächsten Prüfung (alle 5 Minuten).
+            Leer lassen = Beschattung ohne Zusatzbedingung. Bei "unavailable"
+            startet keine neue Beschattung; eine laufende bleibt bestehen.
+          default: []
+          visible:
+            field: shading_enabled
+            value: true
+          selector:
+            entity:
+              filter:
+                - domain: input_boolean
+                - domain: binary_sensor
+                - domain: schedule
+        shading_time_from:
+          name: Beschattung frühestens ab
+          description: >
+            Vor dieser Uhrzeit startet keine Beschattung — z.B. 09:00, damit der
+            Rollladen nicht schon beim ersten Sonnenstrahl herunterfährt und dich
+            morgens weckt. Bildet zusammen mit "Beschattung spätestens bis" ein
+            Zeitfenster: Nur darin wird beschattet und der Sonne nachgeführt.
+            Stehen beide Felder auf derselben Uhrzeit (Standard: beide 00:00:00),
+            gibt es keine Einschränkung. Sonnenheizen ist davon nicht betroffen.
+          default: "00:00:00"
+          visible:
+            field: shading_enabled
+            value: true
+          selector:
+            time: {}
+        shading_time_until:
+          name: Beschattung spätestens bis
+          description: >
+            Ab dieser Uhrzeit startet keine Beschattung mehr, und eine laufende
+            endet beim nächsten Durchlauf (alle 5 Minuten) regulär: Der Rollladen
+            fährt auf die "Position nach der Beschattung" — z.B. 18:00, um abends
+            die Abendsonne zu genießen. 00:00:00 = bis Mitternacht. Liegt
+            "frühestens ab" später als diese Uhrzeit, reicht das Zeitfenster über
+            Mitternacht hinweg.
+          default: "00:00:00"
+          visible:
+            field: shading_enabled
+            value: true
+          selector:
+            time: {}
+        window_height:
+          name: Fensterhöhe
+          description: Höhe der Glasfläche in Metern.
+          default: 1.3
+          visible:
+            field: shading_enabled
+            value: true
+          selector:
+            number:
+              min: 0.3
+              max: 3.5
+              step: 0.05
+              mode: box
+              unit_of_measurement: m
+        window_sill_height:
+          name: Brüstungshöhe
+          description: Höhe der Fensterunterkante über dem Fußboden in Metern (bei bodentiefen Fenstern 0).
+          default: 0.9
+          visible:
+            field: shading_enabled
+            value: true
+          selector:
+            number:
+              min: 0
+              max: 2.5
+              step: 0.05
+              mode: box
+              unit_of_measurement: m
+        shading_depth:
+          name: Maximale Sonneneinfall-Tiefe
+          description: >
+            Wie weit die Sonne maximal in den Raum scheinen darf (auf dem Fußboden
+            gemessen, ab Fensterebene). Kleinere Werte = strengere Beschattung;
+            bei sehr kleinen Werten fährt der Rollladen praktisch komplett zu.
+          default: 1.0
+          visible:
+            field: shading_enabled
+            value: true
+          selector:
+            number:
+              min: 0
+              max: 3
+              step: 0.1
+              mode: box
+              unit_of_measurement: m
+        glass_bottom_position:
+          name: Aufsetz-Punkt (Glas-Kalibrierung)
+          description: >
+            Die Position (in %), bei der der Panzer gerade auf Fensterbank oder
+            Boden aufsitzt und das Glas komplett abgedeckt ist — darunter schließen
+            sich nur noch die Lamellen. Zum Ermitteln den Rollladen langsam
+            herunterfahren, bis der Lichtspalt unten gerade verschwindet, und die
+            Position ablesen. Mit gesetztem Wert rechnet die Beschattung in echter
+            Glasfläche und fährt nie tiefer als diesen Punkt — die Lamellen bleiben
+            offen. 0 = Motor-Position wird direkt als Glasfläche interpretiert
+            (bisheriges Verhalten).
+          default: 0
+          visible:
+            field: shading_enabled
+            value: true
+          selector:
+            number:
+              min: 0
+              max: 50
+              step: 1
+              mode: slider
+              unit_of_measurement: "%"
+        glass_top_position:
+          name: Oberer Glas-Endpunkt (Glas-Kalibrierung)
+          description: >
+            Die Position (in %), bei der das Glas gerade komplett frei ist —
+            darüber wird der Panzer nur noch in den Kasten eingezogen. Meist nahe
+            100 und deutlich unwichtiger als der Aufsetz-Punkt. Muss über dem
+            Aufsetz-Punkt liegen, sonst wird die Kalibrierung ignoriert.
+          default: 100
+          visible:
+            field: shading_enabled
+            value: true
+          selector:
+            number:
+              min: 50
+              max: 100
+              step: 1
+              mode: slider
+              unit_of_measurement: "%"
+        shading_min_position:
+          name: Minimale Beschattungsposition
+          description: >
+            Tiefer als diese Position fährt die Beschattung nicht (z.B. 10 %, damit
+            immer etwas Tageslicht bleibt). 0 = ganz schließen erlaubt.
+          default: 0
+          visible:
+            field: shading_enabled
+            value: true
+          selector:
+            number:
+              min: 0
+              max: 100
+              step: 1
+              mode: slider
+              unit_of_measurement: "%"
+        shading_end_position:
+          name: Position nach der Beschattung
+          description: >
+            Position, auf die nach Ende der Beschattung gefahren wird.
+            Beim Öffnen gilt die Frostgrenze. Steht der Rollladen schon
+            weiter offen, fährt er wegen der Grenze nicht herunter.
+          default: 100
+          visible:
+            field: shading_enabled
+            value: true
+          selector:
+            number:
+              min: 0
+              max: 100
+              step: 1
+              mode: slider
+              unit_of_measurement: "%"
+        shading_ignore_temperature:
+          name: Unabhängig von der Außentemperatur beschatten (Blendschutz)
+          description: >
+            Wenn aktiviert, zählt die Außentemperatur nicht: Beschattet wird,
+            sobald die Sonne ins Fenster scheint — z.B. gegen Blendung am
+            Bildschirm-Arbeitsplatz, auch im Winter. Temperatur-Schwelle und
+            -Hysterese entfallen dann. Wetterlagen-Filter und Freigabe-Entität
+            gelten weiter; mit ihnen lässt sich der Blendschutz z.B. auf sonnige
+            Lagen, eine Helligkeits-Schwelle oder Anwesenheit am Schreibtisch
+            eingrenzen. Hinweis: Zusammen mit Sonnenheizen am selben Fenster
+            nicht sinnvoll — beide würden bei Sonne gegeneinander arbeiten.
+          default: false
+          visible:
+            field: shading_enabled
+            value: true
+          selector:
+            boolean: {}
+        shading_temp_threshold:
+          name: Temperatur-Schwelle
+          description: Beschattet wird nur, wenn die Außentemperatur über diesem Wert liegt.
+          default: 25
+          visible:
+            - field: shading_enabled
+              value: true
+            - field: shading_ignore_temperature
+              value: false
+          selector:
+            number:
+              min: 10
+              max: 40
+              step: 0.5
+              mode: slider
+              unit_of_measurement: °C
+        shading_temp_hysteresis:
+          name: Temperatur-Hysterese
+          description: >
+            Die Beschattung endet erst, wenn die Temperatur um diesen Wert unter die
+            Schwelle gefallen ist (verhindert ständiges Auf und Ab).
+          default: 2
+          visible:
+            - field: shading_enabled
+              value: true
+            - field: shading_ignore_temperature
+              value: false
+          selector:
+            number:
+              min: 0
+              max: 5
+              step: 0.5
+              mode: slider
+              unit_of_measurement: °C
+        shading_min_change:
+          name: Minimale Positionsänderung
+          description: >
+            Der Rollladen wird beim Nachführen nur bewegt, wenn sich die Zielposition
+            um mindestens diesen Wert von der aktuellen unterscheidet (schont den Motor).
+          default: 5
+          visible:
+            field: shading_enabled
+            value: true
+          selector:
+            number:
+              min: 1
+              max: 25
+              step: 1
+              mode: slider
+              unit_of_measurement: "%"
+        shading_override_threshold:
+          name: Toleranz für manuelle Eingriffe
+          description: >
+            Weicht die Ist-Position während laufender Beschattung um mehr als diesen
+            Wert von der berechneten Sollposition ab, wertet die Automation das als
+            manuellen Eingriff und lässt den Rollladen in Ruhe — bis die Beschattung
+            endet und normal wieder geöffnet wird (oder die "Dauer für manuelle
+            Eingriffe" abgelaufen ist). Kleinere Abweichungen gelten als normales
+            Nachführen der Sonne.
+          default: 20
+          visible:
+            field: shading_enabled
+            value: true
+          selector:
+            number:
+              min: 10
+              max: 60
+              step: 1
+              mode: slider
+              unit_of_measurement: "%"
+        shading_override_duration:
+          name: Dauer für manuelle Eingriffe
+          description: >
+            Wie lange ein erkannter manueller Eingriff respektiert wird. Steht der
+            Rollladen seit mindestens dieser Dauer still, fährt die Beschattung
+            wieder auf ihre Sollposition und führt danach normal nach — z.B. 60
+            Minuten, damit ein Handgriff vom Mittag nicht den ganzen Nachmittag
+            blockiert. Jede weitere Bewegung startet die Wartezeit neu. Gilt in
+            beide Richtungen: Auch ein von Hand weiter geschlossener Rollladen
+            fährt danach wieder auf die Sollposition. Ein eingestellter
+            "Mindestabstand zwischen Nachführ-Fahrten" gilt zusätzlich.
+            0 = bis zum Ende der Beschattung in Ruhe lassen (bisheriges Verhalten).
+          default: 0
+          visible:
+            field: shading_enabled
+            value: true
+          selector:
+            number:
+              min: 0
+              max: 480
+              step: 5
+              mode: slider
+              unit_of_measurement: Minuten
+        min_move_interval:
+          name: Mindestabstand zwischen Nachführ-Fahrten
+          description: >
+            Schont den Motor: Das Nachführen einer laufenden Beschattung und das
+            Öffnen durch Sonnenheizen warten, bis der Rollladen mindestens so
+            lange stillsteht — egal, ob ihn zuletzt die Automatik, der
+            Wandtaster oder die App bewegt hat. Eine übersprungene Fahrt holt
+            die nächste Prüfung (alle 5 Minuten) nach Ablauf des Abstands nach.
+            Nicht verzögert werden Sturmschutz, Nachtmodus, Morgens öffnen,
+            Fenster-Interaktion und der "Rollladen schließen"-Knopf (Schutz bzw.
+            direkte Reaktion auf ein Ereignis) sowie Beginn und Ende einer
+            Beschattung: Sie schalten den Status-Helfer um und dürfen nicht
+            verschluckt werden, sonst bliebe der Raum ohne Schatten bzw. der
+            Rollladen nach dem Ende unten.
+            ⚠️ Während des Abstands wandert die Sonne weiter — bei Ost- und
+            Westfenstern morgens bzw. abends um bis zu ca. 25 % in 10 Minuten.
+            Ist der nachgeholte Schritt größer als die "Toleranz für manuelle
+            Eingriffe", gilt er als manueller Eingriff und das Nachführen ruht
+            bis zum Beschattungs-Ende — die Toleranz dann entsprechend erhöhen.
+            0 = kein Mindestabstand (bisheriges Verhalten).
+          default: 0
+          selector:
+            number:
+              min: 0
+              max: 60
+              step: 5
+              mode: slider
+              unit_of_measurement: Minuten
+        force_shading:
+          name: Beschattung erzwingen
+          description: >
+            Wenn aktiviert, wird auch bei komplett geöffnetem Fenster beschattet —
+            praktisch, damit es nicht aufheizt, wenn man das Fenster mal vergisst.
+            Als Lüftungsspalt bleibt dabei mindestens die Kipp-Position stehen.
+            ⚠️ Achtung: Für Balkon- und Terrassentüren nicht empfohlen — Aussperr-Gefahr!
+          default: false
+          visible:
+            field: shading_enabled
+            value: true
+          selector:
+            boolean: {}
+    solar_heating_section:
+      name: Sonnenheizen (Winter)
+      description: >
+        Das Gegenteil des Sonnenschutzes: Öffnet einen heruntergelassenen (z.B.
+        vergessenen) Rollladen automatisch, wenn die Sonne laut Sonnenstand ins
+        Fenster scheint und es draußen kalt ist — damit die Sonne kostenlos beim
+        Aufheizen des Raums hilft. Nutzt dieselbe Fensterausrichtung/Sichtfeld wie
+        der Sonnenschutz (Abschnitt "Fenstergeometrie & Sonnenausrichtung"), läuft
+        aber unabhängig davon, ob der Sonnenschutz selbst aktiviert ist.
+        Der Sturmschutz hat immer Vorrang — bei Starkwind greift Sonnenheizen nicht.
+        Der "Mindestabstand zwischen Nachführ-Fahrten" aus dem Sonnenschutz-Abschnitt
+        gilt auch für das Öffnen durch Sonnenheizen.
+        ⚠️ Benötigt einen EIGENEN input_boolean-Helfer (nicht denselben wie der
+        Sonnenschutz-Helfer!).
+      icon: mdi:sun-thermometer
+      collapsed: true
+      input:
+        solar_heating_enabled:
+          name: Sonnenheizen aktivieren
+          description: >
+            Benötigt zwingend den Status-Helfer (nächstes Feld) sowie die Werte im
+            Abschnitt "Fenstergeometrie & Sonnenausrichtung". Fehlt der Helfer,
+            erinnert eine dauerhafte Benachrichtigung in Home Assistant daran.
+          default: false
+          selector:
+            boolean: {}
+        solar_heating_status_helper:
+          name: Status-Helfer (input_boolean)
+          description: >
+            Erforderlich für Sonnenheizen: ein eigener input_boolean-Helfer NUR für
+            dieses Fenster (separat vom Sonnenschutz-Helfer). Verhindert, dass ein
+            manuell wieder heruntergelassener Rollladen im selben Zeitraum erneut
+            aufgedrängt wird — erst wenn die Bedingungen (Sonne/Temperatur) einmal
+            enden und neu eintreten, öffnet Sonnenheizen wieder.
+          default: []
+          visible:
+            field: solar_heating_enabled
+            value: true
+          selector:
+            entity:
+              domain: input_boolean
+        solar_heating_temp_threshold:
+          name: Temperatur-Schwelle
+          description: >
+            Sonnenheizen greift nur, wenn die Außentemperatur unter diesem Wert
+            liegt (Heizperiode). Nutzt denselben Temperatursensor bzw. dieselbe
+            Wetter-Entität wie der Sonnenschutz (Außentemperatur-Sensor im
+            Abschnitt "Fenstergeometrie & Sonnenausrichtung" bzw. Wetter-Entität
+            aus dem Sturmschutz-Abschnitt).
+            ⚠️ Sollte deutlich unter der Beschattungs-Temperatur-Schwelle liegen,
+            damit sich Sonnenschutz und Sonnenheizen bei überlappenden Werten nicht
+            widersprechen (gleichzeitig schließen und öffnen wollen).
+          default: 12
+          visible:
+            field: solar_heating_enabled
+            value: true
+          selector:
+            number:
+              min: -10
+              max: 20
+              step: 0.5
+              mode: slider
+              unit_of_measurement: °C
+        solar_heating_temp_hysteresis:
+          name: Temperatur-Hysterese
+          description: >
+            Sonnenheizen endet erst, wenn die Temperatur um diesen Wert über die
+            Schwelle gestiegen ist (verhindert ständiges Auf und Ab).
+          default: 2
+          visible:
+            field: solar_heating_enabled
+            value: true
+          selector:
+            number:
+              min: 0
+              max: 5
+              step: 0.5
+              mode: slider
+              unit_of_measurement: °C
+        solar_heating_min_position:
+          name: Grenzwert "heruntergelassen"
+          description: >
+            Der Rollladen gilt erst unterhalb dieser Position als "heruntergelassen"
+            und wird nur dann durch Sonnenheizen geöffnet (verhindert unnötiges
+            Nachfahren bei einem bereits fast offenen Rollladen).
+          default: 50
+          visible:
+            field: solar_heating_enabled
+            value: true
+          selector:
+            number:
+              min: 0
+              max: 100
+              step: 1
+              mode: slider
+              unit_of_measurement: "%"
+        solar_heating_position:
+          name: Zielposition
+          description: >
+            Position (in %), die der Rollladen beim Sonnenheizen anfährt.
+            Bei Frost wird nur das Öffnen begrenzt. Liegt das Ziel unter dem
+            Grenzwert "heruntergelassen", kann der Rollladen auch abwärts fahren.
+            ⚠️ Achtung: Aussperr-Gefahr! Das gilt auch bei geöffneter Tür.
+            Für reines Öffnen das Ziel mindestens so hoch wie den Grenzwert wählen.
+          default: 100
+          visible:
+            field: solar_heating_enabled
+            value: true
+          selector:
+            number:
+              min: 0
+              max: 100
+              step: 1
+              mode: slider
+              unit_of_measurement: "%"
+        solar_heating_weather_states:
+          name: Wetterlagen für Sonnenheizen (optional)
+          description: >
+            Sonnenheizen öffnet nur, wenn die Wetter-Entität (siehe Sturmschutz
+            weiter unten) eine dieser Wetterlagen meldet — damit der Rollladen
+            an trüben Tagen nicht hochfährt, obwohl gar keine Sonne scheint.
+            Leer lassen, um die Wetterlage zu ignorieren (Standardverhalten wie
+            bisher — nur Sonnenstand und Temperatur zählen). Ohne gesetzte
+            Wetter-Entität wird dieser Filter ignoriert, auch wenn hier Werte
+            ausgewählt sind.
+          default: []
+          visible:
+            field: solar_heating_enabled
+            value: true
+          selector:
+            select:
+              multiple: true
+              mode: list
+              options:
+                - value: sunny
+                  label: "☀️ Sonnig"
+                - value: partlycloudy
+                  label: "⛅ Teilweise bewölkt"
+                - value: cloudy
+                  label: "☁️ Bewölkt"
+                - value: clear-night
+                  label: "🌙 Klare Nacht"
+                - value: fog
+                  label: "🌫️ Nebel"
+                - value: windy
+                  label: "💨 Windig"
+                - value: windy-variant
+                  label: "💨 Windig mit Wolken"
+                - value: rainy
+                  label: "🌧️ Regnerisch"
+                - value: pouring
+                  label: "🌧️ Starkregen"
+                - value: lightning
+                  label: "⛈️ Gewitter"
+                - value: lightning-rainy
+                  label: "⛈️ Gewitter mit Regen"
+                - value: hail
+                  label: "🌨️ Hagel"
+                - value: snowy
+                  label: "❄️ Schnee"
+                - value: snowy-rainy
+                  label: "🌨️ Schneeregen"
+                - value: exceptional
+                  label: "⚠️ Außergewöhnlich"
+    mosquito_section:
+      name: Moskito-Modus
+      description: >
+        Schaltet die Lichter im Raum aus, wenn das Fenster nach Einbruch der Dunkelheit
+        geöffnet oder gekippt wird — damit das Licht keine Insekten anlockt.
+        Benötigt einen Fenstersensor.
+      icon: mdi:bug
+      collapsed: true
+      input:
+        mosquito_enabled:
+          name: Moskito-Modus aktivieren
+          default: false
+          selector:
+            boolean: {}
+        mosquito_area:
+          name: Bereich (optional)
+          description: >
+            Der Bereich, dessen Lichter ausgeschaltet werden. Wenn leer, wird
+            automatisch der Bereich des Fenstersensors verwendet.
+          default: ""
+          visible:
+            field: mosquito_enabled
+            value: true
+          selector:
+            area: {}
+        mosquito_exclude:
+          name: Ausnahmen
+          description: >
+            Diese Lichter bleiben an (z.B. eine rote Stehlampe fürs Baby).
+          default: []
+          visible:
+            field: mosquito_enabled
+            value: true
+          selector:
+            entity:
+              domain: light
+              multiple: true
+        mosquito_after_time:
+          name: Frühestens ab (optional)
+          description: >
+            Zusätzliche Zeitbedingung: Der Moskito-Modus greift erst ab dieser Uhrzeit
+            (und nur, wenn die Sonne unter dem Horizont ist). 00:00:00 = keine Einschränkung.
+          default: "00:00:00"
+          visible:
+            field: mosquito_enabled
+            value: true
+          selector:
+            time: {}
+    night_mode_section:
+      name: Nachtmodus
+      description: >
+        Schließen der Rollläden bei Nacht: über einen gemeinsamen Helfer
+        (Standard), zu einer festen Uhrzeit oder nach Sonnenhöhe.
+      icon: mdi:weather-night
+      collapsed: true
+      input:
+        night_mode_source:
+          name: Quelle des Nachtmodus
+          description: >
+            Was die Nacht für diesen Rollladen beginnen lässt. "Helfer" ist das
+            bisherige Verhalten: Die Nacht dauert, solange der Nachtmodus-Helfer
+            an ist. Bei "Feste Uhrzeit" und "Sonnenhöhe" braucht es keinen
+            Helfer; die Nacht beginnt zur Uhrzeit bzw. mit der Sonnenhöhe und
+            endet mit dem morgendlichen Öffnen (Uhrzeit für morgendliches
+            Hochfahren, mit "Mit dem Sonnenaufgang öffnen" der spätere von Uhrzeit
+            und Sonnenaufgang plus Verschiebung, ohne beides oder mit
+            ausgeschaltetem "Morgens öffnen" der Sonnenaufgang).
+            Für alles Seltenere (Werktage, Ferien, zweistufig) bleibt der Helfer
+            mit einem Zeitplan oder Template-Sensor der Weg.
+          default: helper
+          selector:
+            select:
+              mode: list
+              options:
+                - value: helper
+                  label: Helfer (input_boolean, Zeitplan oder Binärsensor)
+                - value: time
+                  label: Feste Uhrzeit
+                - value: sun
+                  label: Sonnenhöhe (mit frühester und spätester Uhrzeit)
+        night_mode_boolean:
+          name: Nachtmodus-Helfer (optional)
+          description: >
+            Wird diese Entität eingeschaltet, fährt der Rollladen für die Nacht
+            herunter. Neben einem input_boolean funktioniert auch ein
+            Zeitplan-Helfer (Schedule, z.B. "22:00 bis 06:30" — die Rollläden
+            schließen dann automatisch zum Blockbeginn) oder ein beliebiger
+            Binärsensor (z.B. ein Template-Sensor "Sonne unter Horizont" für
+            das Schließen bei Sonnenuntergang). Endet der Nachtmodus, wird ein
+            von ihm blockiertes morgendliches Öffnen (Uhrzeit/Sonnenaufgang)
+            nachgeholt. Leer lassen, wenn kein Nachtmodus gewünscht ist. In
+            allen Blueprint-Instanzen dieselbe Entität auswählen. Gilt nur mit
+            der Quelle "Helfer".
+          default: []
+          visible:
+            field: night_mode_source
+            value: helper
+          selector:
+            entity:
+              filter:
+                - domain: input_boolean
+                - domain: schedule
+                - domain: binary_sensor
+        night_close_time:
+          name: Nachtmodus um
+          description: >
+            Uhrzeit, zu der die Nacht für diesen Rollladen beginnt und er
+            herunterfährt. Nur mit der Quelle "Feste Uhrzeit".
+          default: "22:00:00"
+          visible:
+            field: night_mode_source
+            value: time
+          selector:
+            time: {}
+        night_sun_elevation:
+          name: Sonnenhöhe für den Nachtmodus
+          description: >
+            Sonnenhöhe (Elevation in Grad), unter der abends die Nacht beginnt.
+            0° ≈ Sonnenuntergang, −3° ≈ mitten in der Abenddämmerung, −6° = Ende
+            der bürgerlichen Dämmerung. Positive Werte schließen schon vor
+            Sonnenuntergang. Home Assistant aktualisiert die Sonnenhöhe nur alle
+            paar Minuten, der Rollladen fährt entsprechend etwas später.
+          default: -3
+          visible:
+            field: night_mode_source
+            value: sun
+          selector:
+            number:
+              min: -12
+              max: 10
+              step: 0.5
+              mode: slider
+              unit_of_measurement: °
+        night_earliest:
+          name: Nachtmodus frühestens um
+          description: >
+            Vor dieser Uhrzeit beginnt die Nacht nie, auch wenn die Sonne (z.B. im
+            Winter) schon tiefer steht; dann schließt der Rollladen genau zu dieser
+            Uhrzeit.
+          default: "18:00:00"
+          visible:
+            field: night_mode_source
+            value: sun
+          selector:
+            time: {}
+        night_latest:
+          name: Nachtmodus spätestens um
+          description: >
+            Ist die Sonne bis zu dieser Uhrzeit noch nicht unter die eingestellte
+            Höhe gesunken (z.B. im Hochsommer), beginnt die Nacht spätestens jetzt.
+            Darf kurz nach Mitternacht liegen (z.B. 00:30), aber nicht in der
+            Morgendämmerung, sonst schließt der Rollladen ein zweites Mal.
+          default: "22:30:00"
+          visible:
+            field: night_mode_source
+            value: sun
+          selector:
+            time: {}
+        night_position:
+          name: Zielposition für nachts
+          description: >
+            Die Position (in %), auf die der Nachtmodus bei geschlossenem
+            Fenster fährt. 0 = komplett schließen (Standard). Werte über 0
+            lassen z.B. die Lamellen offen — dafür muss der Rollladen
+            Positionsangaben unterstützen, sonst wird komplett geschlossen.
+          default: 0
+          selector:
+            number:
+              min: 0
+              max: 100
+              step: 1
+              mode: slider
+              unit_of_measurement: "%"
+        night_position_down_only:
+          name: Nacht-Zielposition nur abwärts anfahren
+          description: >
+            Steht der Rollladen schon auf der Nacht-Zielposition oder tiefer,
+            bleibt er dort. Das gilt auch beim Nachholen und bei gekipptem
+            Fenster, wenn dafür die Nacht-Zielposition gewählt ist.
+            Öffnungen bei offenem Kontakt und Lüftungspositionen bleiben
+            möglich. Ohne Positionsangabe schließt der Rollladen wie bisher
+            ganz. Aus = auch von unten zur Nacht-Zielposition fahren.
+          default: false
+          visible:
+            field: night_position
+            operator: not_eq
+            value: 0
+          selector:
+            boolean: {}
+        night_ventilation_position:
+          name: Nachtposition bei offenem Fenster
+          description: >
+            Position (in %), auf die nachts gefahren wird, wenn das Fenster komplett
+            offen ist. Bei gekipptem Fenster wird die Kipp-Position verwendet (oder
+            mit dem Schalter unten die Zielposition für nachts).
+          default: 15
+          selector:
+            number:
+              min: 0
+              max: 100
+              step: 1
+              mode: slider
+              unit_of_measurement: "%"
+        night_position_when_tilted:
+          name: Zielposition für nachts auch bei gekipptem Fenster
+          description: >
+            Wenn aktiviert, fährt der Nachtmodus auch bei gekipptem Fenster auf die
+            "Zielposition für nachts" statt auf die Kipp-Position — z.B. wer bei
+            gekipptem Fenster schläft und den Rollladen trotzdem unten haben möchte.
+            Gekippt zählt nachts dann wie geschlossen: Kippen während der Nacht
+            fährt den Rollladen nicht mehr hoch, sondern ebenfalls auf die
+            Zielposition für nachts. Ein komplett geöffnetes Fenster bekommt
+            weiterhin die "Nachtposition bei offenem Fenster", tagsüber bleibt die
+            Kipp-Position. Mit "Öffnen wie Kippen behandeln" gilt das auch für jedes
+            "offen" — ⚠️ dann nicht an Balkon- oder Terrassentüren verwenden
+            (Aussperr-Gefahr).
+          default: false
+          selector:
+            boolean: {}
+    special_program_section:
+      name: Sonderprogramm
+      description: >
+        Optionale zweite Abendposition, zum Beispiel für ein Weihnachtsprogramm.
+        Leer gelassen verhält sich der Rollladen wie die Vorlage.
+      icon: mdi:string-lights
+      collapsed: true
+      input:
+        special_program_sensor:
+          name: Sonderprogramm-Schalter (optional)
+          description: >
+            Binärsensor. Solange er an ist, fährt der Abendstart auf die
+            Sonderposition statt auf die Zielposition für nachts. Leer lassen,
+            wenn kein Sonderprogramm gewünscht ist.
+          default: []
+          selector:
+            entity:
+              domain: binary_sensor
+        special_program_position:
+          name: Position im Sonderprogramm
+          description: >
+            Position in %, die ab Mittag bis zur zweiten Schließzeit
+            anstelle der Nachtposition angefahren wird, solange der
+            Sonderprogramm-Schalter an ist. Vor Mittag gilt die normale
+            Nachtposition. 0 = komplett schließen.
+          default: 0
+          selector:
+            number:
+              min: 0
+              max: 100
+              step: 1
+              mode: slider
+              unit_of_measurement: "%"
+        special_close_time:
+          name: Zweite Schließzeit
+          description: >
+            Uhrzeit am selben Abend, zu der bei noch eingeschaltetem
+            Sonderprogramm auf die normale Zielposition für nachts gefahren
+            wird. 00:00:00 bedeutet keine zweite Fahrt. Die Zeit muss nach
+            dem Abendstart und vor Mitternacht liegen.
+          default: "00:00:00"
+          selector:
+            time: {}
+    storm_protection_section:
+      name: Sturmschutz
+      description: Fährt den Rollladen bei starkem Wind hoch (oder im Panzer-Modus herunter).
+      icon: mdi:weather-windy
+      collapsed: true
+      input:
+        storm_enabled:
+          name: Sturmschutz aktivieren
+          description: >
+            Benötigt eine Wetter-Entität oder einen Wind-Sensor (unten auswählen).
+            Die weiteren Sturm-Einstellungen erscheinen nach dem Aktivieren.
+          default: false
+          selector:
+            boolean: {}
+        weather_entity:
+          name: Wetter-Entität
+          description: >
+            Deine Wetter-Entität (z.B. von DWD oder der Standard-Integration).
+            Für den Sturmschutz wird ihr wind_speed-Attribut verwendet, sofern kein
+            Wind-Sensor gesetzt ist. Unabhängig vom Sturmschutz dient sie außerdem
+            als Temperatur-Fallback für Sonnenschutz und Sonnenheizen sowie als
+            Quelle für den Wetterlagen-Filter der Beschattung — deshalb ist das
+            Feld immer sichtbar.
+          default: []
+          selector:
+            entity:
+              domain: weather
+        storm_wind_sensor:
+          name: Wind-Sensor (optional)
+          description: >
+            Alternativ zur Wetter-Entität: ein Sensor mit Windgeschwindigkeit, z.B.
+            der Böen-Sensor deiner Wetterstation (Böen sind für den Sturmschutz meist
+            aussagekräftiger als der Mittelwind). Wenn gesetzt, hat er Vorrang vor
+            der Wetter-Entität.
+          default: []
+          visible:
+            field: storm_enabled
+            value: true
+          selector:
+            entity:
+              domain: sensor
+              device_class: wind_speed
+        wind_speed_threshold:
+          name: Windgeschwindigkeit-Grenzwert
+          description: >
+            Ab dieser Windgeschwindigkeit wird der Sturmschutz ausgelöst (ca. 55 km/h
+            empfohlen). Wichtig: Der Wert wird direkt mit dem Sensorwert bzw. dem
+            wind_speed-Attribut der Wetter-Entität verglichen — liefert deine Quelle
+            m/s oder mph statt km/h, muss der Grenzwert entsprechend umgerechnet werden.
+          default: 55
+          visible:
+            field: storm_enabled
+            value: true
+          selector:
+            number:
+              min: 30
+              max: 120
+              step: 1
+              mode: slider
+              unit_of_measurement: km/h
+        panzer_mode:
+          name: Panzer-Modus
+          description: Wenn aktiviert, wird der Rollladen bei Sturm geschlossen statt geöffnet.
+          default: false
+          visible:
+            field: storm_enabled
+            value: true
+          selector:
+            boolean: {}
+        force_storm_action:
+          name: Aktion bei Sturm erzwingen
+          description: >
+            Wenn aktiviert, wird der Rollladen bei Sturm auch bewegt, wenn das Fenster
+            offen ist. ⚠️ Achtung: Aussperr-Gefahr!
+          default: false
+          visible:
+            field: storm_enabled
+            value: true
+          selector:
+            boolean: {}
+    emergency_section:
+      name: Notfall-Öffnen (Rauchmelder)
+      description: >
+        Fährt den Rollladen bei einem Alarm sofort ganz auf — damit Fluchtwege
+        frei sind und die Feuerwehr von außen an Fenster und Türen kommt.
+        ⚠️ Das ist eine Komfort-Hilfe, kein Ersatz für Brandschutz: Fällt im
+        Brandfall der Strom oder das Funknetz aus, fährt kein Rollladen mehr.
+      icon: mdi:fire-alert
+      collapsed: true
+      input:
+        emergency_sensors:
+          name: Rauchmelder / Notfall-Sensoren (optional)
+          description: >
+            Ein oder mehrere Rauch-, CO- oder Gasmelder (oder ein
+            input_boolean bzw. eine Gruppe, die den Alarm bündelt). In allen
+            Blueprint-Instanzen dieselben auswählen, wenn im Alarmfall das
+            ganze Haus öffnen soll. Sobald einer "an" meldet, fährt der
+            Rollladen ganz auf und bleibt oben, solange ein Alarm anliegt: In
+            dieser Zeit bewegt die Automatik ihn nicht und der Moskito-Modus
+            schaltet keine Lichter aus. Nicht erreichbare Sensoren zählen nicht
+            als Alarm. Sind alle wieder aus, wird ein inzwischen aktiver
+            Nachtmodus nachgeholt. Leer lassen = kein Notfall-Öffnen.
+            ⚠️ Das Öffnen hat Vorrang vor allem anderen — auch vor Pause,
+            Fensterzustand, Sturmschutz (inkl. Panzer-Modus) und Frostschutz.
+          default: []
+          selector:
+            entity:
+              multiple: true
+              filter:
+                - domain: binary_sensor
+                  device_class:
+                    - smoke
+                    - carbon_monoxide
+                    - gas
+                    - safety
+                - domain: input_boolean
+    frost_section:
+      name: Frostschutz
+      description: >
+        Bei Frost frieren Rollladenpanzer gern im Kasten oder an der
+        Führungsschiene fest — fährt der Motor dann auf Anschlag, können Gurt
+        oder Lamellen reißen. Der Frostschutz begrenzt deshalb das Öffnen
+        am Morgen, beim Lüften, am Ende der Beschattung, beim Sonnenheizen
+        und bei Sturm auf eine Maximal-Position, solange es friert.
+        Schließen ist immer erlaubt. Aktiv, sobald ein Temperatursensor
+        ausgewählt ist.
+      icon: mdi:snowflake-thermometer
+      collapsed: true
+      input:
+        frost_temp_sensor:
+          name: Außentemperatur-Sensor (optional)
+          description: >
+            Frostschutz ist nur aktiv, wenn hier ein Sensor ausgewählt ist —
+            es darf derselbe sein wie beim Sonnenschutz. Ist der Sensor
+            nicht erreichbar, gilt "kein Frost" (normales Verhalten).
+            Hinweis: Die Begrenzung braucht einen Rollladen mit
+            Positionsangaben; ohne sie wird normal komplett geöffnet.
+          default: []
+          selector:
+            entity:
+              domain: sensor
+              device_class: temperature
+        frost_temp_threshold:
+          name: Frost-Schwelle
+          description: >
+            Liegt die Außentemperatur auf oder unter diesem Wert, greift die
+            Begrenzung.
+          default: 0
+          selector:
+            number:
+              min: -10
+              max: 5
+              step: 0.5
+              mode: slider
+              unit_of_measurement: °C
+        frost_max_position:
+          name: Maximale Öffnungsposition bei Frost
+          description: >
+            Höher als bis zu dieser Position fährt keine automatische Fahrt,
+            solange es friert — die letzten Prozent reißen den festgefrorenen
+            Panzer sonst vom Fensterbrett bzw. ziehen ihn gegen den Anschlag.
+          default: 90
+          selector:
+            number:
+              min: 50
+              max: 100
+              step: 1
+              mode: slider
+              unit_of_measurement: "%"
+    pause_section:
+      name: Pausieren
+      description: >
+        Hält die Automation vorübergehend komplett an — z.B. während einer
+        Videoaufnahme (Licht!), wenn Gäste im Zimmer schlafen oder der
+        Fensterputzer da ist.
+      icon: mdi:pause-circle
+      collapsed: true
+      input:
+        pause_boolean:
+          name: Pausier-Helfer (optional)
+          description: >
+            Ein oder mehrere input_boolean-Helfer, die die Automatik anhalten —
+            keine Fahrten, keine Lichter, keine Meldungen. Ob dafür der ein- oder
+            ausgeschaltete Zustand zählt, legst du im nächsten Feld fest; bei
+            mehreren Helfern pausiert die Automatik nur, wenn ALLE gleichzeitig
+            im Pausier-Zustand sind. Zwei Ausnahmen: Der Sturmschutz greift
+            weiterhin (Hardware-Schutz geht vor), und der "Rollladen schließen"-Knopf
+            einer Benachrichtigung funktioniert wie der Wandtaster — bewusste
+            Befehle werden nicht blockiert. Beim Ende der Pause wird ein inzwischen
+            aktiver Nachtmodus nachgeholt und die Beschattung neu bewertet;
+            verpasste Einzelereignisse (z.B. das morgendliche Öffnen oder das
+            Zurückfahren nach dem Lüften) werden nicht nachgeholt.
+          default: []
+          selector:
+            entity:
+              domain: input_boolean
+              multiple: true
+        pause_mode:
+          name: Logik des Pausier-Helfers
+          description: >
+            Gilt für alle ausgewählten Pausier-Helfer gemeinsam. "AN pausiert"
+            passt zu Helfern wie "Aufnahme läuft" — pausiert wird, wenn alle
+            eingeschaltet sind. "AUS pausiert" macht die Helfer zu Aktiv-Schaltern
+            fürs Dashboard (z.B. "Rollladensteuerung aktiv") — pausiert wird, wenn
+            alle ausgeschaltet sind; sobald einer an ist, läuft die Automatik.
+          default: on_pauses
+          selector:
+            select:
+              mode: list
+              options:
+                - value: on_pauses
+                  label: Helfer AN = Automatik pausiert (z.B. "Aufnahme läuft")
+                - value: off_pauses
+                  label: Helfer AUS = Automatik pausiert (z.B. "Rollladensteuerung aktiv")
+    notification_section:
+      name: Benachrichtigungen
+      description: >
+        Benachrichtigungen bei zu lange offenem oder gekipptem Fenster. Wird das
+        Fenster geschlossen, verschwindet die Meldung automatisch vom Gerät.
+        Optional mit Erinnerungen in festem Abstand und zusätzlichen Diensten
+        (z.B. Alexa oder Telegram).
+        Benötigt einen Fenstersensor.
+      icon: mdi:bell
+      collapsed: true
+      input:
+        notification_device:
+          name: Benachrichtigungs-Geräte
+          description: >
+            Geräte mit der Home Assistant Companion App. Leer = keine
+            Handy-Benachrichtigungen (Zusatz-Dienste im nächsten Feld werden
+            trotzdem benachrichtigt).
+          default: []
+          selector:
+            device:
+              multiple: true
+              filter:
+                - integration: mobile_app
+        notification_extra_targets:
+          name: Zusätzliche Benachrichtigungs-Dienste (optional)
+          description: >
+            Weitere Notify-Dienste, die Titel und Text der Meldung bekommen — bei
+            der ersten Meldung und bei jeder Erinnerung, z.B.
+            notify.alexa_media_kueche, notify.persistent_notification oder der
+            Notify-Dienst deines Telegram-Bots. Ein Dienst pro Eintrag, mit oder
+            ohne "notify."-Präfix; Benachrichtigungs-Entitäten (notify.…) gehen
+            ebenfalls. Diese Ziele bekommen keinen "Rollladen schließen"-Knopf,
+            und dort wird beim Schließen des Fensters nichts abgeräumt. Ein
+            falscher Eintrag stört den Versand an die übrigen Ziele nicht
+            (Hinweis im Home-Assistant-Log).
+          default: []
+          selector:
+            text:
+              multiple: true
+        notification_timeout:
+          name: Benachrichtigung nach X Min. (Fenster offen)
+          default: 45
+          selector:
+            number:
+              min: 5
+              max: 240
+              step: 1
+              mode: slider
+              unit_of_measurement: Minuten
+        notification_timeout_tilted:
+          name: Benachrichtigung nach X Min. (Fenster gekippt)
+          default: 60
+          selector:
+            number:
+              min: 5
+              max: 480
+              step: 1
+              mode: slider
+              unit_of_measurement: Minuten
+        notification_repeat_interval:
+          name: Erinnerung alle X Min. wiederholen
+          description: >
+            Ist das Fenster nach der ersten Meldung weiterhin offen bzw. gekippt,
+            wird die Meldung in diesem Abstand erneut gesendet. Auf dem Handy
+            ersetzt sie die vorherige Meldung, der "Rollladen schließen"-Knopf
+            bleibt. Die Erinnerungen enden, sobald das Fenster geschlossen wird
+            (oder von offen auf gekippt wechselt bzw. umgekehrt). 0 = keine
+            Wiederholung.
+          default: 0
+          selector:
+            number:
+              min: 0
+              max: 120
+              step: 5
+              mode: slider
+              unit_of_measurement: Minuten
+        notification_repeat_max:
+          name: Maximale Anzahl Erinnerungen
+          description: >
+            Wie oft die Meldung höchstens wiederholt wird (zusätzlich zur ersten
+            Meldung). Nur wirksam, wenn oben ein Abstand gesetzt ist. Fällt eine
+            Erinnerung in den Schlafmodus oder eine Pause, entfällt sie, zählt
+            aber mit.
+          default: 3
+          visible:
+            field: notification_repeat_interval
+            operator: not_eq
+            value: 0
+          selector:
+            number:
+              min: 1
+              max: 10
+              step: 1
+              mode: slider
+        use_area_name:
+          name: Bereichsnamen in Benachrichtigungen verwenden
+          description: Wenn aktiviert, wird der Bereichsname (z.B. "Wohnzimmer") statt des Sensor-Namens verwendet.
+          default: false
+          selector:
+            boolean: {}
+        sleep_mode_boolean:
+          name: Schlafmodus-Helfer (optional)
+          description: >
+            Wenn dieser input_boolean 'on' ist, werden keine Benachrichtigungen
+            gesendet — auch keine Erinnerungen und nichts an die Zusatz-Dienste.
+          default: []
+          selector:
+            entity:
+              domain: input_boolean
+        notify_only_when_home:
+          name: Nur anwesend
+          description: >
+            Wenn aktiviert, bekommt ein Gerät die Benachrichtigung nur, wenn seine
+            Person gerade zuhause ist. Grundlage ist der Geräte-Tracker der
+            Companion App; ist dieser Tracker einer Person zugeordnet, zählt deren
+            Status (person.*), sonst der Tracker selbst. Geräte ohne Tracker
+            erhalten die Meldung weiterhin immer. Aus = alle ausgewählten Geräte
+            werden benachrichtigt (bisheriges Verhalten).
+          default: false
+          selector:
+            boolean: {}
+
+mode: parallel
+max: 20
+
+variables:
+  cover_entity: !input cover
+  window_sensor: !input window_sensor
+  tilted_position: !input tilted_position
+  reclose_timeout: !input reclose_timeout
+  force_close: !input force_close
+  treat_open_as_tilted: !input treat_open_as_tilted
+  morning_enabled: !input morning_enabled
+  morning_time_entity: !input morning_time
+  morning_time_weekend: !input morning_time_weekend
+  morning_workday_sensor: !input morning_workday_sensor
+  # Freier Tag: laut Arbeitstag-Sensor ("aus"), ohne bzw. bei nicht verfügbarem
+  # Sensor Samstag und Sonntag
+  morning_free_day: &morning_free_day >-
+    {% if morning_workday_sensor is string and has_value(morning_workday_sensor) %}
+      {{ is_state(morning_workday_sensor, 'off') }}
+    {% else %}
+      {{ now().weekday() in [5, 6] }}
+    {% endif %}
+  # Die heute gültige Morgens-Uhrzeit: an freien Tagen der Wochenend-Helfer,
+  # sofern gesetzt und verfügbar, sonst die normale Uhrzeit
+  morning_time_today: &morning_time_today >-
+    {%- if morning_free_day
+          and morning_time_weekend is string
+          and has_value(morning_time_weekend) -%}
+      {{ morning_time_weekend }}
+    {%- else -%}
+      {{ morning_time_entity }}
+    {%- endif -%}
+  morning_use_sun: !input morning_use_sun
+  morning_sun_offset: !input morning_sun_offset
+  morning_latest: !input morning_latest
+  morning_motion_sensor: !input morning_motion_sensor
+  morning_motion_status_helper: !input morning_motion_status_helper
+  morning_motion_text: >-
+    {{ morning_motion_status_helper is string and morning_motion_status_helper.startswith('input_text.') }}
+  morning_motion_done: >-
+    {{ morning_motion_status_helper is string
+       and morning_motion_status_helper | length > 0
+       and is_state(morning_motion_status_helper, now().date().isoformat() if morning_motion_text else 'on') }}
+  morning_position: !input morning_position
+  morning_soft_duration: !input morning_soft_duration
+  morning_random_delay: !input morning_random_delay
+  night_mode_boolean: !input night_mode_boolean
+  night_mode_source: !input night_mode_source
+  night_close_time: !input night_close_time
+  night_sun_elevation: !input night_sun_elevation
+  night_earliest: !input night_earliest
+  night_latest: !input night_latest
+  # Nacht per Uhrzeit oder Sonnenhöhe: [Beginn, Ende, spätestens] als HH:MM:SS,
+  # leer = keine solche Nacht (Quelle "Helfer" oder kein Ende bestimmbar).
+  # Uhrzeit: Beginn = spätestens = night_close_time. Sonnenhöhe: Beginn =
+  # night_earliest, spätestens = night_latest; dazwischen beginnt die Nacht,
+  # sobald die Sonne unter night_sun_elevation steht (siehe night_mode_on).
+  # Ende ist das morgendliche Öffnen: die heute gültige Morgens-Uhrzeit
+  # (morning_time_today, an freien Tagen ggf. die Wochenend-Uhrzeit), mit "Mit dem
+  # Sonnenaufgang öffnen" der spätere von Uhrzeit und Sonnenaufgang +
+  # Verschiebung (diese höchstens bis morning_latest), ohne beides der
+  # Sonnenaufgang (ebenso bei ausgeschaltetem "Morgens öffnen": dann blendet
+  # Home Assistant Uhrzeit und Sonnen-Option aus und liefert ihre Standardwerte).
+  # Heutiger Sonnenaufgang wie im Morgens-Zweig: vor dem Aufgang
+  # next_rising, danach der Zustandswechsel von sun.sun, nach einem Neustart
+  # die Schätzung next_rising minus 24 h. Als Zustand statt nur als Auslöser,
+  # damit Beschattung, Sonnenheizen und Fenster-Interaktion die Nacht kennen
+  # und sie einen Neustart übersteht (nichts davon liegt in Szenen oder
+  # Variablen zwischen Läufen)
+  night_time_window: &night_time_window >-
+    {% if night_mode_source in ['time', 'sun'] %}
+      {% set time_end = states(morning_time_today).split(' ')[-1]
+           if morning_time_today is string
+              and has_value(morning_time_today)
+              and state_attr(morning_time_today, 'has_time')
+           else none %}
+      {% set nr_raw = state_attr('sun.sun', 'next_rising') %}
+      {% if nr_raw is none %}
+        {% set sun_end = none %}
+      {% else %}
+        {% set nr = as_datetime(nr_raw) %}
+        {% set est = nr - timedelta(hours=24) %}
+        {% set lc = states.sun.sun.last_changed %}
+        {% set sunrise_today = nr if is_state('sun.sun', 'below_horizon')
+                               else (lc if lc <= est + timedelta(minutes=5) else est) %}
+        {% set offset = morning_sun_offset | int(0) if morning_use_sun else 0 %}
+        {% set sun_end = ((sunrise_today + timedelta(minutes=offset)) | as_local).strftime('%H:%M:%S') %}
+        {% if morning_use_sun and today_at(morning_latest) > today_at('00:00') %}
+          {% set sun_end = [sun_end, today_at(morning_latest).strftime('%H:%M:%S')] | min %}
+        {% endif %}
+      {% endif %}
+      {% if time_end and not morning_use_sun %}
+        {% set end = time_end %}
+      {% else %}
+        {% set end = [time_end, sun_end] | select | max if (time_end or sun_end) else none %}
+      {% endif %}
+      {% if night_mode_source == 'time' %}
+        {% set start = today_at(night_close_time).strftime('%H:%M:%S') %}
+        {% set latest = start %}
+      {% else %}
+        {% set start = today_at(night_earliest).strftime('%H:%M:%S') %}
+        {% set latest = today_at(night_latest).strftime('%H:%M:%S') %}
+      {% endif %}
+      {{ [start, end, latest] if end else [] }}
+    {% else %}
+      {{ [] }}
+    {% endif %}
+  # Nacht aktiv? Gemeinsame Abfrage für alle Zweige. Quelle "Helfer": dessen
+  # Zustand (wie bisher). Uhrzeit/Sonnenhöhe: jetzt im Fenster oben (auch über
+  # Mitternacht), bei der Sonnenhöhe erst, sobald die Sonne tief genug steht
+  # oder "spätestens" erreicht ist
+  night_mode_on: &night_mode_on >-
+    {% if night_mode_source not in ['time', 'sun'] %}
+      {{ night_mode_boolean is string and is_state(night_mode_boolean, 'on') }}
+    {% elif night_time_window | count == 3 %}
+      {% set t = now().strftime('%H:%M:%S') %}
+      {% set s = night_time_window[0] %}
+      {% set e = night_time_window[1] %}
+      {% set l = night_time_window[2] %}
+      {% set elev = state_attr('sun.sun', 'elevation') %}
+      {{ ((s <= t < e) if s <= e else (t >= s or t < e))
+         and (((l <= t < e) if l <= e else (t >= l or t < e))
+              or (elev is number and elev < night_sun_elevation | float(-3))) }}
+    {% else %}
+      {{ false }}
+    {% endif %}
+  night_position_configured: !input night_position
+  special_program_sensor: !input special_program_sensor
+  special_program_position: !input special_program_position
+  special_close_time: !input special_close_time
+  special_program_on: >-
+    {% set ent = special_program_sensor if special_program_sensor is string else '' %}
+    {{ ent != '' and is_state(ent, 'on') }}
+  night_position: >-
+    {% set second = special_close_time if special_close_time is string else '00:00:00' %}
+    {% set now_t = now().strftime('%H:%M:%S') %}
+    {% set program = special_program_on in [true, 'True', 'true'] %}
+    {% set closing_now = trigger is defined and trigger.id | default('') == 'special_second_close' %}
+    {% set before_second = second in ['00:00:00', '00:00', ''] or now_t < second %}
+    {# Ab Mittag: der Abend davor hat um Mitternacht geendet. Sonst wäre die
+       Sonderposition am nächsten Morgen wieder aktiv, weil 07:30 < 22:00 ist. #}
+    {% if program and not closing_now and before_second and now_t >= '12:00:00' %}
+      {{ special_program_position | int(0) }}
+    {% else %}
+      {{ night_position_configured | int(0) }}
+    {% endif %}
+  night_position_down_only: !input night_position_down_only
+  night_ventilation_position: !input night_ventilation_position
+  night_position_when_tilted: !input night_position_when_tilted
+  frost_temp_sensor: !input frost_temp_sensor
+  frost_temp_threshold: !input frost_temp_threshold
+  frost_max_position: !input frost_max_position
+  # Frost aktiv = Sensor gesetzt, erreichbar und auf/unter der Schwelle.
+  # Fallback +99: ohne (erreichbaren) Sensor gilt fail-safe "kein Frost"
+  frost_active: &frost_active >-
+    {{ frost_temp_sensor is string
+       and has_value(frost_temp_sensor)
+       and states(frost_temp_sensor) | float(99) <= frost_temp_threshold }}
+  shading_enable_entity: !input shading_enable_entity
+  shading_ignore_temperature: !input shading_ignore_temperature
+  solar_heating_weather_states: !input solar_heating_weather_states
+  emergency_sensors: !input emergency_sensors
+  # Notfall aktiv = mindestens ein Sensor meldet 'on'; unavailable/unknown
+  # zählen nicht als Alarm. Bewusst ohne expand(), damit eine Gruppe ihren
+  # eigenen Zustand behält, statt in ihre Mitglieder aufgelöst zu werden
+  emergency_active: &emergency_active >-
+    {% set sensors = [emergency_sensors] if emergency_sensors is string else emergency_sensors %}
+    {{ sensors | select('is_state', 'on') | list | length > 0 }}
+  storm_enabled: !input storm_enabled
+  weather_entity: !input weather_entity
+  storm_wind_sensor: !input storm_wind_sensor
+  wind_speed_threshold: !input wind_speed_threshold
+  panzer_mode: !input panzer_mode
+  force_storm_action: !input force_storm_action
+  shading_status_helper: !input shading_status_helper
+  window_azimuth: !input window_azimuth
+  shading_fov_left: !input shading_fov_left
+  shading_fov_right: !input shading_fov_right
+  shading_min_elevation: !input shading_min_elevation
+  shading_max_elevation: !input shading_max_elevation
+  window_height: !input window_height
+  window_sill_height: !input window_sill_height
+  shading_depth: !input shading_depth
+  glass_bottom_position: !input glass_bottom_position
+  glass_top_position: !input glass_top_position
+  shading_min_position: !input shading_min_position
+  shading_end_position: !input shading_end_position
+  shading_temp_sensor: !input shading_temp_sensor
+  shading_temp_threshold: !input shading_temp_threshold
+  shading_temp_hysteresis: !input shading_temp_hysteresis
+  shading_min_change: !input shading_min_change
+  shading_override_threshold: !input shading_override_threshold
+  shading_override_duration: !input shading_override_duration
+  min_move_interval: !input min_move_interval
+  force_shading: !input force_shading
+  shading_weather_states: !input shading_weather_states
+  shading_illuminance_sensor: !input shading_illuminance_sensor
+  shading_illuminance_threshold: !input shading_illuminance_threshold
+  shading_illuminance_hysteresis: !input shading_illuminance_hysteresis
+  shading_time_from: !input shading_time_from
+  shading_time_until: !input shading_time_until
+  solar_heating_status_helper: !input solar_heating_status_helper
+  solar_heating_temp_threshold: !input solar_heating_temp_threshold
+  solar_heating_temp_hysteresis: !input solar_heating_temp_hysteresis
+  solar_heating_min_position: !input solar_heating_min_position
+  solar_heating_position: !input solar_heating_position
+  mosquito_area_input: !input mosquito_area
+  mosquito_exclude: !input mosquito_exclude
+  pause_boolean: !input pause_boolean
+  pause_mode: !input pause_mode
+  # Pausiert = ALLE ausgewählten Helfer stehen im Pausier-Zustand. Ältere
+  # Instanzen speichern einen einzelnen Helfer als String statt Liste — beides
+  # wird unterstützt. Nicht existierende/unavailable Helfer pausieren nie (fail-safe):
+  # Ein gelöschter Helfer fällt aus expand() heraus und darf die Pause nicht den
+  # übrigen Helfern überlassen — dieselbe Regel wie im Pause-Ende-Zweig.
+  pause_active: &pause_active >-
+    {% set helpers = [pause_boolean] if pause_boolean is string else pause_boolean %}
+    {% set pausing = 'on' if pause_mode == 'on_pauses' else 'off' %}
+    {% set found = expand(helpers) | list %}
+    {{ helpers | length > 0
+       and found | length == helpers | length
+       and found | rejectattr('state', 'eq', pausing) | list | length == 0 }}
+  sleep_mode_boolean: !input sleep_mode_boolean
+  use_area_name: !input use_area_name
+  notification_timeout: !input notification_timeout
+  notification_timeout_tilted: !input notification_timeout_tilted
+  notification_device: !input notification_device
+  notify_only_when_home: !input notify_only_when_home
+  notification_repeat_interval: !input notification_repeat_interval
+  notification_repeat_max: !input notification_repeat_max
+  notification_extra_targets: !input notification_extra_targets
+  # Zusatz-Dienste normalisieren: mit oder ohne "notify."-Präfix, Groß-/
+  # Kleinschreibung und Leerzeichen egal. Einträge in ungültigem Format landen
+  # in "invalid" (Warnung im Log), leere Einträge werden still übergangen
+  notification_extra_parsed: >-
+    {% set raw = [notification_extra_targets] if notification_extra_targets is string else (notification_extra_targets or []) %}
+    {% set ns = namespace(valid=[], invalid=[]) %}
+    {% for t in raw if t is string %}
+      {% set s = t | string | trim | lower | regex_replace('^notify\\.', '') %}
+      {% if s | regex_match('^[a-z0-9_]+$') %}
+        {% if s not in ns.valid %}{% set ns.valid = ns.valid + [s] %}{% endif %}
+      {% elif t | string | trim | length > 0 %}
+        {% set ns.invalid = ns.invalid + [t | string | trim] %}
+      {% endif %}
+    {% endfor %}
+    {{ {'valid': ns.valid, 'invalid': ns.invalid} }}
+  notification_extra_services: "{{ notification_extra_parsed.valid }}"
+  action_id: "{{ 'CLOSE_SHUTTER__' ~ window_sensor }}"
+  notification_tag: "{{ 'fenster_offen_' ~ (window_sensor | slugify) }}"
+  device_name_map: >
+    {% set ns = namespace(device_names=[]) %}
+    {% for device_id in notification_device %}
+      {% set device_name = device_attr(device_id, "name") %}
+      {% if device_name %}
+        {% set ns.device_names = ns.device_names + ["mobile_app_" + device_name | slugify] %}
+      {% endif %}
+    {% endfor %}
+    {{ ns.device_names }}
+
+# Nur für Trigger-Templates: filtert den Notification-Action-Event bereits im
+# Trigger, damit nicht jede Notification-Action jeder Instanz einen Lauf startet
+trigger_variables:
+  window_sensor_tv: !input window_sensor
+  cover_tv: !input cover
+
+triggers:
+  - trigger: time
+    at: !input morning_time
+    id: morning_open
+    enabled: !input morning_enabled
+  # Abweichende Uhrzeit an freien Tagen: feuert täglich, ob heute ein freier
+  # Tag ist, entscheidet der Morgens-Branch (morning_time_today). Leerer
+  # Helfer (default []) = Trigger ist valide und feuert nie
+  - trigger: time
+    at: !input morning_time_weekend
+    id: morning_open_weekend
+    enabled: !input morning_enabled
+  # Sonnenaufgangs-Variante des Morgens-Triggers. Ob sie genutzt wird,
+  # entscheidet die Bedingung im Morgens-Branch (morning_use_sun) — enabled
+  # akzeptiert nur ein einzelnes !input, keine Verknüpfung
+  - trigger: sun
+    event: sunrise
+    offset:
+      minutes: !input morning_sun_offset
+    id: morning_open_sun
+    enabled: !input morning_enabled
+  # Obergrenze des Sonnenaufgangs-Modus ("Spätestens öffnen um"). Nur mit
+  # morning_use_sun aktiv; morning_enabled prüft der Morgens-Zweig. Der
+  # Standard 00:00:00 (= keine Obergrenze) feuert um Mitternacht und wird dort
+  # verworfen
+  - trigger: time
+    at: !input morning_latest
+    id: morning_open_latest
+    enabled: !input morning_use_sun
+  # Leerer Sensor (default []) = Trigger ist valide und feuert nie.
+  # Enum-Sensoren (z.B. Senoro) melden die Zustände großgeschrieben —
+  # State-Trigger vergleichen exakt, daher beide Schreibweisen listen
+  - trigger: state
+    entity_id: !input morning_motion_sensor
+    to: "on"
+    id: morning_motion
+    enabled: !input morning_enabled
+  - trigger: time
+    at: "00:00:00"
+    id: morning_motion_reset
+    enabled: !input morning_enabled
+  - trigger: state
+    entity_id: !input window_sensor
+    to:
+      - "on"
+      - "open"
+      - "Open"
+      - "tilted"
+      - "Tilted"
+    for:
+      seconds: 2
+    id: window_change
+  - trigger: state
+    entity_id: !input window_sensor
+    to:
+      - "on"
+      - "open"
+      - "Open"
+    for:
+      minutes: !input notification_timeout
+    id: window_open_long
+  - trigger: state
+    entity_id: !input window_sensor
+    to:
+      - "tilted"
+      - "Tilted"
+    for:
+      minutes: !input notification_timeout_tilted
+    id: window_tilted_long
+  - trigger: state
+    entity_id: !input window_sensor
+    to:
+      - "off"
+      - "closed"
+      - "Closed"
+    for:
+      seconds: 2
+    id: window_closed
+  # Beide Richtungen, gleiche ID: Welcher Übergang die Pause beendet, hängt von
+  # der gewählten Logik ab — das Gate am Aktions-Anfang sortiert den jeweils
+  # anderen (Pause-Beginn) aus, weil die Pause dann gerade aktiv ist
+  - trigger: state
+    entity_id: !input pause_boolean
+    from: "on"
+    to: "off"
+    id: pause_ended
+  - trigger: state
+    entity_id: !input pause_boolean
+    from: "off"
+    to: "on"
+    id: pause_ended
+  # from "off" explizit: Ein Template-/Binärsensor als Nachtmodus-Helfer geht
+  # beim HA-Neustart unknown->on — ohne from-Filter würde jeder nächtliche
+  # Neustart alle Rollläden (auch manuell geöffnete) erneut zufahren
+  - trigger: state
+    entity_id: !input night_mode_boolean
+    from: "off"
+    to: "on"
+    id: night_close
+  # Nachtmodus ohne Helfer (Quelle "Feste Uhrzeit" bzw. "Sonnenhöhe"). Die
+  # Quelle ist eine Auswahl und kann enabled: nicht steuern; ob der Auslöser
+  # zählt, entscheidet der Nachtmodus-Zweig. Ein Neustart löst keinen davon aus
+  # (wie from: "off" beim Helfer): ein nachts von Hand geöffneter Rollladen
+  # bleibt offen, der Nacht-Zustand (night_mode_on) stimmt trotzdem
+  - trigger: time
+    at: !input night_close_time
+    id: night_close_time
+  - trigger: numeric_state
+    entity_id: sun.sun
+    attribute: elevation
+    below: !input night_sun_elevation
+    id: night_close_sun
+  - trigger: time
+    at: !input night_earliest
+    id: night_close_sun_earliest
+  - trigger: time
+    at: !input night_latest
+    id: night_close_sun_latest
+  - trigger: time
+    at: !input special_close_time
+    id: special_second_close
+  # Nachtmodus-Ende = Morgen für Schedule-Nutzer: holt ein Öffnen nach, das
+  # der Nacht-Block verhindert hat (Uhrzeit/Sonnenaufgang lagen in der Nacht)
+  - trigger: state
+    entity_id: !input night_mode_boolean
+    from: "on"
+    to: "off"
+    id: morning_open_night_end
+    enabled: !input morning_enabled
+  # Nur der echte HA-Start zählt, ein Neuladen der Automationen nicht.
+  - trigger: homeassistant
+    event: start
+    id: ha_started
+    enabled: !input restart_catch_up
+  - trigger: numeric_state
+    entity_id: !input weather_entity
+    attribute: wind_speed
+    above: !input wind_speed_threshold
+    id: storm_detected
+    enabled: !input storm_enabled
+  - trigger: numeric_state
+    entity_id: !input storm_wind_sensor
+    above: !input wind_speed_threshold
+    id: storm_detected
+    enabled: !input storm_enabled
+  # Feuern pro Sensor — ob der Notfall insgesamt vorbei ist, prüft der Zweig.
+  # Ende nur bei echtem 'off': Ein Melder, der im Alarm unavailable wird (z.B.
+  # im Brand zerstört), soll keine Nacht-Schließfahrt auslösen
+  - trigger: state
+    entity_id: !input emergency_sensors
+    to: "on"
+    id: emergency_open
+  - trigger: state
+    entity_id: !input emergency_sensors
+    from: "on"
+    to: "off"
+    id: emergency_ended
+  - trigger: event
+    event_type: mobile_app_notification_action
+    event_data:
+      action: "CLOSE_SHUTTER__{{ window_sensor_tv }}"
+    id: close_shutter_action
+  # Interner Versand an einen Zusatz-Dienst (siehe Benachrichtigungs-Zweig);
+  # über Rollladen + Fenster gefiltert, damit nur die eigene Instanz reagiert
+  - trigger: event
+    event_type: s42_rollladen_zusatz_meldung
+    event_data:
+      cover: "{{ cover_tv }}"
+      window: "{{ window_sensor_tv }}"
+    id: notify_extra_target
+  - trigger: time_pattern
+    minutes: "/5"
+    id: shading_tick
+    enabled: !input shading_enabled
+  - trigger: time_pattern
+    minutes: "/5"
+    id: solar_heating_tick
+    enabled: !input solar_heating_enabled
+  - trigger: state
+    entity_id: !input window_sensor
+    to:
+      - "on"
+      - "open"
+      - "Open"
+      - "tilted"
+      - "Tilted"
+    for:
+      seconds: 2
+    id: mosquito_lights
+    enabled: !input mosquito_enabled
+
+actions:
+  # Notfall: Solange ein Notfall-Sensor 'on' meldet, bewegt die Automatik nichts
+  # und schaltet keine Lichter. Durch dürfen nur die Notfall-Trigger selbst und
+  # die Fenster-Benachrichtigungen samt Zusatz-Diensten und Abräumen (bewegen nichts; das
+  # Nacht-Nachholen im Abräum-Zweig prüft den Notfall selbst) sowie das
+  # Zurücksetzen des Bewegungs-Tagesmerkers um 00:00 Uhr (bewegt nichts)
+  - condition: >-
+      {{ trigger.id | default('') in ['emergency_open', 'emergency_ended', 'window_open_long',
+                                      'window_tilted_long', 'window_closed', 'morning_motion_reset',
+                                      'notify_extra_target']
+         or not emergency_active }}
+  # Keine Leerfahrten: Manche Aktoren (z.B. Shelly 2PM) schalten den Motor auch
+  # dann ein, wenn der Rollladen schon in der Endlage steht. Die Auf-/Zu-Befehle
+  # der Komfort-Zweige prüfen deshalb direkt vor der Fahrt die Position. Gefahren
+  # wird trotzdem, wenn der Rollladen gerade läuft (die Position hinkt dann nach)
+  # oder seine Stellung nur annimmt (assumed_state) bzw. gar nicht meldet.
+  # Notfall, Auf/Zu bei Sturm und der Notification-Knopf senden den Befehl immer.
+  # Pausier-Helfer: hält die AUTOMATIK an, mit fünf Ausnahmen — Notfall-Öffnen
+  # (Sicherheit geht vor), Sturmschutz (Hardware-Schutz geht vor),
+  # Benachrichtigungs-Aufräumen (bewegt nichts), der Notification-Knopf
+  # (ein bewusster Nutzer-Befehl, wie der Wandtaster) und das Zurücksetzen des
+  # Bewegungs-Tagesmerkers um 00:00 Uhr (bewegt nichts). Das Notfall-ENDE bleibt
+  # pausiert: den Nachtmodus holt dann das Pause-Ende nach
+  - condition: >-
+      {{ trigger.id | default('') in ['emergency_open', 'storm_detected', 'window_closed', 'close_shutter_action', 'morning_motion_reset']
+         or not pause_active }}
+  - choose:
+      # --- NOTFALL-ÖFFNEN (Rauchmelder) ---
+      - conditions:
+          - condition: trigger
+            id: emergency_open
+        sequence:
+          # Fluchtweg geht vor allem: öffnen ohne Rücksicht auf Fenster,
+          # Nachtmodus, Sturm (auch Panzer-Modus), Beschattung und Pause.
+          # Bewusst ohne Frost-Begrenzung: Ein teilgeöffneter Rollladen ist kein
+          # Fluchtweg — ein gerissener Gurt ist im Brandfall das kleinere Übel.
+          # Zuerst fahren, dann aufräumen
+          - action: cover.open_cover
+            target:
+              entity_id: !input cover
+          # Status-Helfer freigeben: Nach dem Notfall sollen Beschattung und
+          # Sonnenheizen frisch bewerten, statt die Notfall-Fahrt als manuellen
+          # Eingriff zu werten bzw. an einem Alt-Zustand festzuhalten
+          - if:
+              - "{{ shading_status_helper is string and is_state(shading_status_helper, 'on') }}"
+            then:
+              - action: input_boolean.turn_off
+                target:
+                  entity_id: "{{ shading_status_helper }}"
+          - if:
+              - "{{ solar_heating_status_helper is string and is_state(solar_heating_status_helper, 'on') }}"
+            then:
+              - action: input_boolean.turn_off
+                target:
+                  entity_id: "{{ solar_heating_status_helper }}"
+
+      # --- NOTFALL BEENDET: NACHTMODUS NACHHOLEN ---
+      - conditions:
+          - condition: trigger
+            id: emergency_ended
+          # Der Trigger feuert pro Sensor: nur nachholen, wenn ALLE wieder 'off'
+          # melden — ein im Alarm ausgefallener (unavailable) Melder verhindert
+          # die Nacht-Schließfahrt
+          - >-
+            {% set sensors = [emergency_sensors] if emergency_sensors is string else emergency_sensors %}
+            {{ sensors | reject('is_state', 'off') | list | length == 0 }}
+        sequence:
+          # Wie beim Pause-Ende: Ein während des Alarms verpasster Nachtmodus
+          # wird nachgeholt, Sturm hat Vorrang. Die Beschattung bewertet der
+          # nächste Tick neu (Status-Helfer wurde beim Öffnen freigegeben)
+          - variables:
+              wind_now: >-
+                {% if storm_wind_sensor is string %}
+                  {{ states(storm_wind_sensor) | float(0) }}
+                {% elif weather_entity is string %}
+                  {{ state_attr(weather_entity, 'wind_speed') | float(0) }}
+                {% else %}
+                  0
+                {% endif %}
+          - if:
+              - "{{ night_mode_on }}"
+              - "{{ not storm_enabled or (wind_now | float(0)) < wind_speed_threshold }}"
+            then:
+              - choose:
+                  - conditions:
+                      - >-
+                        {{ window_sensor is string
+                           and ((states(window_sensor) | lower) == 'tilted'
+                                or (treat_open_as_tilted and (states(window_sensor) | lower) in ['on', 'open'])) }}
+                      # Gilt die Zielposition für nachts auch bei gekipptem Fenster,
+                      # geht es unten weiter wie bei geschlossenem Fenster
+                      - "{{ not night_position_when_tilted }}"
+                    sequence:
+                      - action: cover.set_cover_position
+                        target:
+                          entity_id: !input cover
+                        data:
+                          position: !input tilted_position
+                  - conditions:
+                      - "{{ window_sensor is string and (states(window_sensor) | lower) in ['on', 'open'] }}"
+                      - "{{ not (night_position_when_tilted and treat_open_as_tilted) }}"
+                    sequence:
+                      - action: cover.set_cover_position
+                        target:
+                          entity_id: !input cover
+                        data:
+                          position: !input night_ventilation_position
+                default:
+                  - if:
+                      - "{{ night_position | int(0) > 0 and state_attr(cover_entity, 'current_position') is not none }}"
+                    then:
+                      # Bei jedem Nachtziel direkt vor dem Befehl prüfen, auch nach
+                      # dem Lüften. Eine mögliche Türöffnung bleibt erhalten, wenn der
+                      # Kontakt offen oder unklar ist (auch mit „Öffnen wie Kippen“).
+                      - condition: &night_position_allowed >-
+                          {{ not night_position_down_only
+                             or state_attr(cover_entity, 'current_position') | float(-1) > night_position | int(0)
+                             or (window_sensor is string
+                                 and (states(window_sensor) | lower) not in ['off', 'closed', 'tilted']) }}
+                      - action: cover.set_cover_position
+                        target:
+                          entity_id: !input cover
+                        data:
+                          position: "{{ night_position | int(0) }}"
+                    else:
+                      - if:
+                          - >-
+                            {{ not (state_attr(cover_entity, 'current_position') | int(-1) == 0
+                                   and states(cover_entity) in ['open', 'closed']
+                                   and not state_attr(cover_entity, 'assumed_state')) }}
+                        then:
+                          - action: cover.close_cover
+                            target:
+                              entity_id: !input cover
+
+      # --- NACH HA-START: VERPASSTE MORGENÖFFNUNG ---
+      - conditions:
+          - condition: trigger
+            id: ha_started
+        sequence:
+          - variables:
+              startup: "{{ as_timestamp(now()) }}"
+          - delay:
+              seconds: 60
+          # YAML-Aliase auf die Vorlagen oben: HA wertet sie in dieser
+          # Reihenfolge erneut aus, einschließlich Arbeitstag und Nachtfenster.
+          - variables:
+              morning_free_day: *morning_free_day
+              morning_time_today: *morning_time_today
+              night_time_window: *night_time_window
+              night_mode_on: *night_mode_on
+              emergency_active: *emergency_active
+              pause_active: *pause_active
+              frost_active: *frost_active
+          # Kein zweiter Lauf neben einer Bewegung, Verzögerung oder Weckfahrt.
+          - condition: >-
+              {{ morning_enabled and morning_motion_sensor is not string
+                 and morning_random_delay == 0 and morning_soft_duration == 0
+                 and not (emergency_active or pause_active or night_mode_on) }}
+          - condition: >-
+              {{ (night_mode_boolean is not string or is_state(night_mode_boolean, 'off'))
+                 and (night_mode_source != 'sun' or is_number(state_attr('sun.sun', 'elevation')))
+                 and (window_sensor is not string or states(window_sensor) | lower in ['off', 'closed'])
+                 and (shading_status_helper is not string or is_state(shading_status_helper, 'off'))
+                 and (solar_heating_status_helper is not string or is_state(solar_heating_status_helper, 'off')) }}
+          # Solange die gewählte Wind- oder Frostquelle noch fehlt, lieber auslassen.
+          - condition: >-
+              {% set wind = states(storm_wind_sensor) if storm_wind_sensor is string
+                   else state_attr(weather_entity, 'wind_speed') if weather_entity is string and has_value(weather_entity) else none %}
+              {{ (not storm_enabled or (is_number(wind) and wind | float < wind_speed_threshold))
+                 and (frost_temp_sensor is not string or is_number(states(frost_temp_sensor))) }}
+          # Der heutige Zeitpunkt muss VOR dem Start liegen. Fällt er in die
+          # Wartezeit, ist der reguläre Auslöser zuständig. Nach Sonnenaufgang
+          # wie bei der Nachtberechnung den nächsten Aufgang minus 24 h schätzen.
+          - condition: >-
+              {% set clock = morning_time_today is string %}
+              {% set valid = clock and has_value(morning_time_today)
+                   and state_attr(morning_time_today, 'has_time')
+                   and not state_attr(morning_time_today, 'has_date')
+                   and as_timestamp(states[morning_time_today].last_changed) <= startup %}
+              {# Nach Sonnenuntergang gehört next_rising bereits zu morgen.
+                 Die heutige Obergrenze ist dann kein Beleg für einen verpassten Termin. #}
+              {% set rise = as_datetime(state_attr('sun.sun', 'next_rising'), none) %}
+              {% set sun_ok = rise is not none and (
+                   (is_state('sun.sun', 'below_horizon') and as_local(rise).date() == now().date())
+                   or (is_state('sun.sun', 'above_horizon') and as_local(rise).date() == (now() + timedelta(days=1)).date())) %}
+              {% if (clock and not valid) or (not clock and not morning_use_sun)
+                    or (morning_use_sun and not sun_ok) %}
+                {{ false }}
+              {% else %}
+                {% set due = today_at(states(morning_time_today)) if valid else today_at('00:00') %}
+                {% if morning_use_sun %}
+                  {% if is_state('sun.sun', 'above_horizon') %}
+                    {% set rise = rise - timedelta(hours=24) %}
+                  {% endif %}
+                  {% set sun_time = rise + timedelta(minutes=morning_sun_offset | int(0)) %}
+                  {% if today_at(morning_latest) > today_at('00:00') %}
+                    {% set sun_time = [sun_time, today_at(morning_latest)] | min %}
+                  {% endif %}
+                  {% set due = [due, sun_time] | max %}
+                {% endif %}
+                {{ as_timestamp(now()) - 7200 <= as_timestamp(due) < startup }}
+              {% endif %}
+          # Auch eine Teilfahrt von Hand oder ein zweiter Auslöser während
+          # der Wartezeit hat Vorrang. Nur bei stabiler Position aufwärts fahren.
+          - variables:
+              target_position: >-
+                {{ [morning_position, frost_max_position] | min if frost_active else morning_position }}
+          - condition: >-
+              {% set position = state_attr(cover_entity, 'current_position') %}
+              {{ states(cover_entity) in ['closed', 'open']
+                 and not state_attr(cover_entity, 'assumed_state')
+                 and position is number and 0 <= position < target_position <= 100
+                 and as_timestamp(states[cover_entity].last_updated) <= startup }}
+          - action: cover.set_cover_position
+            target:
+              entity_id: !input cover
+            data:
+              position: "{{ target_position }}"
+
+      # --- MORGENS ÖFFNEN (Uhrzeit, Sonnenaufgang oder Bewegung) ---
+      - conditions:
+          - condition: trigger
+            id:
+              - morning_open
+              - morning_open_weekend
+              - morning_open_sun
+              - morning_open_latest
+              - morning_open_night_end
+              - morning_motion
+          # "Später von beiden" im Sonnenaufgangs-Modus: sun_gate = der effektive
+          # Sonnen-Zeitpunkt (Sonnenaufgang + Offset!) ist erreicht — bewusst
+          # nicht bloß above_horizon, sonst öffnet bei negativem Offset an Tagen,
+          # an denen der Aufgang zwischen Untergrenze und Aufgang+|Offset| liegt,
+          # GAR KEIN Trigger (Deadlock) und ein positiver Offset würde ignoriert.
+          # Der heutige Sonnenaufgang: vor dem Aufgang next_rising, danach der
+          # letzte Zustandswechsel von sun.sun (= echter Aufgang). next_rising
+          # minus 24h ist nur eine Schätzung (morgen geht die Sonne bis zu ~2-3
+          # min früher/später auf) — liegt die Morgens-Uhrzeit genau in dieser
+          # Lücke, fiel das Öffnen im Herbst aus. Die Schätzung bleibt als
+          # Rückfall nach einem HA-Neustart (last_changed = Startzeit).
+          # time_gate: Uhrzeit-Untergrenze erreicht; split(' ')[-1] macht sie
+          # robust gegen versehentliche Datum+Uhrzeit-Helfer. Maßgeblich ist die
+          # heute gültige Uhrzeit (morning_time_today, an freien Tagen ggf. die
+          # Wochenend-Uhrzeit); von den beiden Uhrzeit-Triggern zählt nur ihrer.
+          # Nachtmodus blockiert Uhrzeit/Sonnenaufgang; dafür holt das
+          # Nachtmodus-Ende ein im Nacht-Block verpasstes Öffnen nach — aber
+          # nur bei Tag bzw. am Vormittag (Winter-Frühe!), damit ein abends
+          # versehentlich getoggelter Helfer nicht mitten in der Nacht öffnet.
+          # Blockieren kann nur der Nachtmodus-HELFER: Die Nacht per Uhrzeit
+          # oder Sonnenhöhe endet per Definition mit diesem Öffnen.
+          # "Spätestens öffnen um" (morning_latest, nur im Sonnenaufgangs-Modus,
+          # 00:00:00 = aus) deckelt den Sonnen-Zeitpunkt: Liegt er später
+          # (sun_late), öffnet der eigene Auslöser zur Obergrenze statt des
+          # Sonnen-Auslösers. Liegt die Obergrenze vor oder gleich der Uhrzeit,
+          # gilt die Uhrzeit, und der Obergrenzen-Auslöser öffnet nicht.
+          - >-
+            {% set nr_raw = state_attr('sun.sun', 'next_rising') %}
+            {% if nr_raw is none %}
+              {% set sun_gate = is_state('sun.sun', 'above_horizon') %}
+            {% else %}
+              {% set nr = as_datetime(nr_raw) %}
+              {% set est = nr - timedelta(hours=24) %}
+              {% set lc = states.sun.sun.last_changed %}
+              {% set sunrise_today = nr if is_state('sun.sun', 'below_horizon')
+                                     else (lc if lc <= est + timedelta(minutes=5) else est) %}
+              {% set sun_gate = now() >= sunrise_today + timedelta(minutes=morning_sun_offset | int(0)) %}
+            {% endif %}
+            {% set time_gate = not (morning_time_today is string
+                                    and has_value(morning_time_today)
+                                    and state_attr(morning_time_today, 'has_time'))
+                               or now() >= today_at(states(morning_time_today).split(' ')[-1]) %}
+            {% set night_on = night_mode_source not in ['time', 'sun']
+                 and night_mode_boolean is string and is_state(night_mode_boolean, 'on') %}
+            {% set latest_on = morning_use_sun and today_at(morning_latest) > today_at('00:00') %}
+            {% set latest_gate = latest_on and now() >= today_at(morning_latest) %}
+            {% set sun_late = latest_on
+                 and (sunrise_today + timedelta(minutes=morning_sun_offset | int(0)) > today_at(morning_latest)
+                      if nr_raw is not none else not sun_gate) %}
+            {% if trigger.id == 'morning_open' %}
+              {{ morning_time_today == morning_time_entity
+                 and (not morning_use_sun or sun_gate or latest_gate) and not night_on }}
+            {% elif trigger.id == 'morning_open_weekend' %}
+              {{ morning_time_today == morning_time_weekend
+                 and morning_time_weekend != morning_time_entity
+                 and (not morning_use_sun or sun_gate or latest_gate) and not night_on }}
+            {% elif trigger.id == 'morning_open_sun' %}
+              {{ morning_use_sun and time_gate and not sun_late and not night_on }}
+            {% elif trigger.id == 'morning_open_latest' %}
+              {{ morning_enabled and sun_late and not night_on
+                 and not (morning_time_today is string
+                          and has_value(morning_time_today)
+                          and state_attr(morning_time_today, 'has_time')
+                          and today_at(states(morning_time_today).split(' ')[-1]) >= today_at(morning_latest)) }}
+            {% elif trigger.id == 'morning_open_night_end' %}
+              {{ night_mode_source not in ['time', 'sun']
+                 and ((morning_time_today is string and has_value(morning_time_today)) or morning_use_sun)
+                 and time_gate
+                 and (not morning_use_sun or sun_gate or latest_gate)
+                 and (is_state('sun.sun', 'above_horizon') or now() < today_at('12:00')) }}
+            {% else %}
+              true
+            {% endif %}
+          # Bewegungs-Modus (selten genutzte Räume): Mit gesetztem
+          # Bewegungssensor öffnen Uhrzeit/Sonnenaufgang nicht selbst —
+          # erst die erste Bewegung im Raum. Die zählt nur tagsüber, nach der
+          # Uhrzeit-Untergrenze, ohne Nachtmodus, ohne laufende Beschattung
+          # und nur solange der Rollladen noch (nacht-)geschlossen ist —
+          # ein tagsüber bewusst geschlossener Rollladen bleibt sonst nicht zu.
+          - >-
+            {% if trigger.id == 'morning_motion' %}
+              {# Einmaliges Bewegungs-Öffnen durch Sperre über Tages-Merker #}
+              {{ morning_motion_sensor is string
+                 and not morning_motion_done
+                 and is_state('sun.sun', 'above_horizon')
+                 and (not (morning_time_today is string
+                           and has_value(morning_time_today)
+                           and state_attr(morning_time_today, 'has_time'))
+                      or now() >= today_at(states(morning_time_today).split(' ')[-1]))
+                 and not night_mode_on
+                 and not (shading_status_helper is string and is_state(shading_status_helper, 'on'))
+                 and ((state_attr(cover_entity, 'current_position') is none
+                       and (states(cover_entity) | lower) in ['closed', 'closing'])
+                      or (state_attr(cover_entity, 'current_position') is not none
+                          and state_attr(cover_entity, 'current_position') | int(101)
+                              <= [night_position_configured | int(0), tilted_position | int(0),
+                                  night_ventilation_position | int(0), 10] | max)) }}
+            {% else %}
+              {{ morning_motion_sensor is not string }}
+            {% endif %}
+        sequence:
+          # Zufallsversatz (Anwesenheitssimulation): 0 bis X Minuten später öffnen,
+          # nie früher. Bei 0 entfällt der Schritt komplett (bisheriges Verhalten).
+          # Nicht bei Bewegung: Wer den Raum betritt, erwartet sofortiges Öffnen
+          - if:
+              - "{{ morning_random_delay | int(0) > 0 and trigger.id != 'morning_motion' }}"
+            then:
+              - variables:
+                  delay_started: "{{ as_timestamp(now()) }}"
+              - delay:
+                  seconds: "{{ range(0, (morning_random_delay | int(0)) * 60 + 1) | random }}"
+              # Die Gates oben sind nach dem Warten veraltet, deshalb neu bewerten:
+              # Notfall oder Pause (dieselben Regeln wie emergency_active und
+              # pause_active, ein gelöschter Helfer pausiert nie), Nachtmodus wieder
+              # an (hat Vorrang wie beim Öffnen ohne Verzögerung), Beschattung seit
+              # Beginn der Wartezeit gestartet (Öffnen gäbe nur ein Auf und gleich
+              # wieder Ab). Nachtmodus wie im Gate oben nur bei der Quelle "Helfer":
+              # Uhrzeit/Sonnenhöhe enden mit dem Öffnen und blockieren es nie. Wind,
+              # Frost und Position werden unten ohnehin erst jetzt gelesen
+              - variables:
+                  blocked_now: >-
+                    {% set helpers = [pause_boolean] if pause_boolean is string else pause_boolean %}
+                    {% set pausing = 'on' if pause_mode == 'on_pauses' else 'off' %}
+                    {% set found = expand(helpers) | list %}
+                    {% set pause_now = helpers | length > 0
+                       and found | length == helpers | length
+                       and found | rejectattr('state', 'eq', pausing) | list | length == 0 %}
+                    {% set sensors = [emergency_sensors] if emergency_sensors is string else emergency_sensors %}
+                    {% set emergency_now = sensors | select('is_state', 'on') | list | length > 0 %}
+                    {% set night_now = night_mode_source not in ['time', 'sun']
+                       and night_mode_boolean is string and is_state(night_mode_boolean, 'on') %}
+                    {% set shading_started = shading_status_helper is string
+                       and is_state(shading_status_helper, 'on')
+                       and as_timestamp(states[shading_status_helper].last_changed) > delay_started | float(0) %}
+                    {{ pause_now or emergency_now or night_now or shading_started }}
+              - if:
+                  - "{{ blocked_now }}"
+                then:
+                  - stop: "Nach der Zufallsverzögerung: Pause, Notfall, Nachtmodus oder Beschattung aktiv"
+          # Sturm hat immer Vorrang: bei Starkwind wird morgens nicht bewegt
+          # (im Panzer-Modus wäre das Öffnen direkt kontraproduktiv)
+          - variables:
+              wind_now: >-
+                {% if storm_wind_sensor is string %}
+                  {{ states(storm_wind_sensor) | float(0) }}
+                {% elif weather_entity is string %}
+                  {{ state_attr(weather_entity, 'wind_speed') | float(0) }}
+                {% else %}
+                  0
+                {% endif %}
+              # Während der Zufallsverzögerung kann es frieren oder auftauen.
+              # Die Temperatur vor der Zielberechnung erneut auswerten.
+              frost_active: *frost_active
+              morning_target: >-
+                {% if frost_active %}
+                  {{ [morning_position | int(100), frost_max_position | int(100)] | min }}
+                {% else %}
+                  {{ morning_position | int(100) }}
+                {% endif %}
+          - condition: "{{ not storm_enabled or (wind_now | float(0)) < wind_speed_threshold }}"
+          # Ein Lüftungs-Snapshot aus der Nacht ist ab jetzt veraltet: Ohne
+          # diese Bereinigung würde das Fenster-Zurückfahren den Rollladen
+          # nach dem Schließen wieder auf die alte Nacht-Position ziehen.
+          # Vor dem Öffnen gelöscht, nicht danach: Beim sanften Wecken würde das
+          # Löschen am Ende sonst einen Snapshot treffen, den die Fenster-
+          # Interaktion während des Weckens (Fenster gekippt) frisch angelegt hat
+          - if:
+              - "{{ expand('scene.reclose_' ~ (cover_entity | slugify)) | count > 0 }}"
+            then:
+              - action: scene.delete
+                target:
+                  entity_id: "{{ 'scene.reclose_' ~ (cover_entity | slugify) }}"
+          # Sanftes Wecken: Startzeitpunkt dieses Laufs für die Beschattungs-
+          # Freigabe am Ende (trigger.now gibt es nur beim Uhrzeit-Trigger)
+          - variables:
+              morning_started: "{{ as_timestamp(now()) }}"
+          - choose:
+              # Sanftes Wecken: in Schritten zur Zielposition statt in einem Zug.
+              # Nicht beim Öffnen per Bewegung: Dann ist schon jemand im Raum und
+              # will Licht — und jede weitere Bewegung während des Weckens würde
+              # (Rollladen noch fast zu) einen zweiten Weck-Lauf starten
+              - conditions:
+                  - "{{ morning_soft_duration | int(0) > 0 }}"
+                  - "{{ trigger.id != 'morning_motion' }}"
+                  - "{{ state_attr(cover_entity, 'current_position') is not none }}"
+                  - "{{ state_attr(cover_entity, 'current_position') | int(101) < morning_target | int(100) }}"
+                sequence:
+                  # Alte Beschattungs-Episode gleich zu Beginn freigeben (wie beim
+                  # Öffnen in einem Zug) — eine während des Weckens neu startende
+                  # Beschattung übernimmt dann und beendet das Wecken
+                  - if:
+                      - "{{ shading_status_helper is string and is_state(shading_status_helper, 'on') }}"
+                    then:
+                      - action: input_boolean.turn_off
+                        target:
+                          entity_id: "{{ shading_status_helper }}"
+                  - variables:
+                      soft_started: "{{ as_timestamp(now()) }}"
+                      # Fahrplan: Schritte von mindestens 5 %, höchstens einer pro
+                      # Minute (Motorschonung); der letzte fährt exakt die Zielposition an
+                      soft_plan: >-
+                        {%- set start = state_attr(cover_entity, 'current_position') | int(0) -%}
+                        {%- set target = morning_target | int(100) -%}
+                        {%- set n = [[morning_soft_duration | int(0) + 1, ((target - start) / 5) | int] | min, 1] | max -%}
+                        {%- set ns = namespace(plan=[]) -%}
+                        {%- for i in range(1, n) -%}
+                          {%- set ns.plan = ns.plan + [(start + (target - start) * i / n) | round(0) | int] -%}
+                        {%- endfor -%}
+                        {{ ns.plan + [target] }}
+                      # Erster Schritt sofort, der letzte nach Ablauf der Dauer
+                      soft_interval: >-
+                        {{ (morning_soft_duration | int(0) * 60 / ([soft_plan | length - 1, 1] | max)) | round(0) | int }}
+                  - repeat:
+                      sequence:
+                        - action: cover.set_cover_position
+                          target:
+                            entity_id: !input cover
+                          data:
+                            position: "{{ soft_plan[repeat.index - 1] }}"
+                        - if:
+                            - "{{ repeat.index < soft_plan | length }}"
+                          then:
+                            - delay:
+                                seconds: "{{ soft_interval }}"
+                            # Erst prüfen, wenn der Rollladen steht — mitten in einer
+                            # Fahrt ist die gemeldete Position noch nicht aussagekräftig
+                            - wait_template: "{{ not is_state(cover_entity, 'opening') and not is_state(cover_entity, 'closing') }}"
+                              timeout:
+                                minutes: 2
+                      # Nach jedem Schritt die Welt neu bewerten. Abbruch (Rest wird
+                      # nicht mehr gefahren), sobald etwas anderes übernimmt. Alles
+                      # direkt hier ausgewertet: Variablen aus dem Schleifen-Inneren
+                      # sind für "until" nicht sichtbar. repeat.index ist 1-basiert:
+                      # soft_plan[repeat.index - 1] = zuletzt befohlene Position
+                      until:
+                        - condition: or
+                          conditions:
+                            # Fahrplan fertig
+                            - "{{ repeat.index >= soft_plan | length }}"
+                            # Fährt immer noch (Fremdbefehl) oder steht um mindestens eine
+                            # Schrittweite (5 %) woanders als befohlen: Handbetätigung oder
+                            # eine andere Automatik (auch "einen Schritt zurück" zählt)
+                            - "{{ is_state(cover_entity, 'opening') or is_state(cover_entity, 'closing') }}"
+                            - "{{ (state_attr(cover_entity, 'current_position') | int(-100) - soft_plan[repeat.index - 1] | int) | abs >= 5 }}"
+                            # Sturm hat Vorrang
+                            - >-
+                              {% if storm_wind_sensor is string %}
+                                {% set wind = states(storm_wind_sensor) | float(0) %}
+                              {% elif weather_entity is string %}
+                                {% set wind = state_attr(weather_entity, 'wind_speed') | float(0) %}
+                              {% else %}
+                                {% set wind = 0 %}
+                              {% endif %}
+                              {{ storm_enabled and wind >= wind_speed_threshold }}
+                            # Pause inzwischen aktiv (dieselbe Regel wie pause_active oben:
+                            # ein gelöschter Helfer pausiert nie)
+                            - >-
+                              {% set helpers = [pause_boolean] if pause_boolean is string else pause_boolean %}
+                              {% set pausing = 'on' if pause_mode == 'on_pauses' else 'off' %}
+                              {% set found = expand(helpers) | list %}
+                              {{ helpers | length > 0
+                                 and found | length == helpers | length
+                                 and found | rejectattr('state', 'eq', pausing) | list | length == 0 }}
+                            # Nachtmodus seit Weckbeginn (wieder) eingeschaltet — war er
+                            # beim Start noch an, stört das nicht (wie beim Öffnen in einem Zug)
+                            - >-
+                              {{ night_mode_source not in ['time', 'sun']
+                                 and night_mode_boolean is string and is_state(night_mode_boolean, 'on')
+                                 and as_timestamp(states[night_mode_boolean].last_changed) > soft_started }}
+                            # Fenster seit Weckbeginn geöffnet/gekippt: Fenster-Interaktion
+                            # übernimmt (über Nacht gekippt zählt nicht)
+                            - >-
+                              {{ window_sensor is string
+                                 and (states(window_sensor) | lower) in ['on', 'open', 'tilted']
+                                 and as_timestamp(states[window_sensor].last_changed) > soft_started }}
+                            # Beschattung hat seit Weckbeginn eingesetzt und übernimmt —
+                            # sonst hielte sie die weiteren Schritte für Handeingriffe
+                            - >-
+                              {{ shading_status_helper is string and is_state(shading_status_helper, 'on')
+                                 and as_timestamp(states[shading_status_helper].last_changed) > soft_started }}
+              - conditions:
+                  - "{{ state_attr(cover_entity, 'current_position') is not none }}"
+                  - "{{ state_attr(cover_entity, 'current_position') | int(101) < morning_target | int(100) }}"
+                sequence:
+                  - action: cover.set_cover_position
+                    target:
+                      entity_id: !input cover
+                    data:
+                      position: "{{ morning_target }}"
+              # Fallback für Cover ohne Positions-Attribut
+              - conditions:
+                  - "{{ state_attr(cover_entity, 'current_position') is none }}"
+                sequence:
+                  - action: cover.open_cover
+                    target:
+                      entity_id: !input cover
+            default:
+              # Schon am Ziel: kein Fahrbefehl, also auch kein Tagesmerker.
+              - if:
+                  - "{{ trigger.id == 'morning_motion' }}"
+                then:
+                  - stop: "Keine Bewegungsöffnung nötig"
+          # Morgens-Öffnen ist für die Beschattung eine Fremdbewegung: Status freigeben,
+          # damit ein heißer Sommermorgen direkt wieder frisch beschattet werden kann
+          - if:
+              - "{{ shading_status_helper is string and is_state(shading_status_helper, 'on') }}"
+              # Sanftes Wecken: eine erst während des Weckens gestartete Beschattung
+              # hat übernommen und darf nicht wieder freigegeben werden
+              - "{{ morning_soft_duration | int(0) == 0 or as_timestamp(states[shading_status_helper].last_changed) < morning_started | float(0) }}"
+            then:
+              - action: input_boolean.turn_off
+                target:
+                  entity_id: "{{ shading_status_helper }}"
+          # Erst nach dem Fahrbefehl merken. Ein frischer Text-Helfer kann
+          # noch 'unknown' sein, bevor er sein erstes Datum erhält.
+          - if:
+              - "{{ trigger.id == 'morning_motion' }}"
+              - "{{ morning_motion_status_helper is string and morning_motion_status_helper | length > 0 }}"
+              - "{{ states[morning_motion_status_helper] is not none and not is_state(morning_motion_status_helper, 'unavailable') }}"
+            then:
+              - if:
+                  - "{{ morning_motion_text }}"
+                then:
+                  - action: input_text.set_value
+                    target:
+                      entity_id: "{{ morning_motion_status_helper }}"
+                    data:
+                      value: "{{ now().date().isoformat() }}"
+                else:
+                  - action: input_boolean.turn_on
+                    target:
+                      entity_id: "{{ morning_motion_status_helper }}"
+
+      # --- MORGENS-BEWEGUNG: STATUS-HELFER ZURÜCKSETZEN (00:00 UHR) ---
+      - conditions:
+          - condition: trigger
+            id: morning_motion_reset
+        sequence:
+          # Optionalen input_boolean-Helfer zurücksetzen, falls gesetzt und aktiv
+          - if:
+              - "{{ not morning_motion_text and morning_motion_done }}"
+            then:
+              - action: input_boolean.turn_off
+                target:
+                  entity_id: "{{ morning_motion_status_helper }}"
+
+      # --- NACHTMODUS ---
+      - conditions:
+          - condition: trigger
+            id:
+              - night_close
+              - night_close_time
+              - night_close_sun
+              - night_close_sun_earliest
+              - night_close_sun_latest
+              - special_second_close
+          # Nur die gewählte Quelle schließt. Sonnenhöhe: pro Abend genau einmal,
+          # mit dem Auslöser, mit dem die Nacht gerade beginnt: "frühestens",
+          # wenn die Sonne schon tief steht (oder "spätestens" nicht danach
+          # liegt); der Sonnen-Auslöser zwischen "frühestens" und "spätestens"
+          # (an der Spätestens-Sekunde lieber beide als keiner); "spätestens"
+          # nur, wenn die Sonne noch nicht tief genug steht. Beim Sonnen-Auslöser
+          # zählt die Uhrzeit des Sonnen-Updates, nicht die des Laufs. Fenster
+          # wie in night_time_window/night_mode_on
+          - >-
+            {% if trigger.id == 'special_second_close' %}
+              {% set ent = special_program_sensor if special_program_sensor is string else '' %}
+              {% set second = special_close_time if special_close_time is string else '00:00:00' %}
+              {{ ent != '' and is_state(ent, 'on') and second not in ['00:00:00', '00:00', ''] }}
+            {% elif trigger.id == 'night_close' %}
+              {{ night_mode_source not in ['time', 'sun'] }}
+            {% elif trigger.id == 'night_close_time' %}
+              {{ night_mode_source == 'time' }}
+            {% elif night_mode_source != 'sun' or night_time_window | count != 3 %}
+              false
+            {% else %}
+              {% set t = (trigger.to_state.last_updated | as_local).strftime('%H:%M:%S')
+                   if trigger.id == 'night_close_sun' else now().strftime('%H:%M:%S') %}
+              {% set s = night_time_window[0] %}
+              {% set e = night_time_window[1] %}
+              {% set l = night_time_window[2] %}
+              {% set after_s = (s <= t < e) if s <= e else (t >= s or t < e) %}
+              {% set after_l = (l <= t < e) if l <= e else (t >= l or t < e) %}
+              {% set elev = state_attr('sun.sun', 'elevation') %}
+              {% set low = elev is number and elev < night_sun_elevation | float(-3) %}
+              {% if trigger.id == 'night_close_sun_earliest' %}
+                {{ after_s and (after_l or low) }}
+              {% elif trigger.id == 'night_close_sun' %}
+                {# Nur ein echtes Absinken zählt: Kommt sun.sun nach unavailable
+                   (z.B. Neuladen der Integration) mit tiefer Sonne zurück, feuert
+                   der Auslöser erneut; ein von Hand geöffneter Rollladen bliebe
+                   sonst nicht offen (wie from: "off" beim Helfer) #}
+                {{ after_s and (not after_l or t == l)
+                   and trigger.from_state is not none
+                   and trigger.from_state.state in ['above_horizon', 'below_horizon'] }}
+              {% else %}
+                {{ after_s and after_l and not low and s != l }}
+              {% endif %}
+            {% endif %}
+        sequence:
+          # Beschattungs-Status zurücksetzen: Die Nacht beendet die Beschattung,
+          # sonst springt der Rollladen morgens beim ersten Tick auf die End-Position
+          - if:
+              - "{{ shading_status_helper is string and is_state(shading_status_helper, 'on') }}"
+            then:
+              - action: input_boolean.turn_off
+                target:
+                  entity_id: "{{ shading_status_helper }}"
+          # Sonnenheizen-Status ebenfalls zurücksetzen, damit die nächste Aktivierung
+          # (nächster sonniger kalter Morgen) nicht durch einen Alt-Zustand blockiert wird
+          - if:
+              - "{{ solar_heating_status_helper is string and is_state(solar_heating_status_helper, 'on') }}"
+            then:
+              - action: input_boolean.turn_off
+                target:
+                  entity_id: "{{ solar_heating_status_helper }}"
+          - choose:
+              - conditions:
+                  - >-
+                    {{ window_sensor is string
+                       and ((states(window_sensor) | lower) == 'tilted'
+                            or (treat_open_as_tilted and (states(window_sensor) | lower) in ['on', 'open'])) }}
+                  # Gilt die Zielposition für nachts auch bei gekipptem Fenster,
+                  # geht es unten weiter wie bei geschlossenem Fenster
+                  - "{{ not night_position_when_tilted }}"
+                sequence:
+                  - action: cover.set_cover_position
+                    target:
+                      entity_id: !input cover
+                    data:
+                      position: !input tilted_position
+              - conditions:
+                  - "{{ window_sensor is string and (states(window_sensor) | lower) in ['on', 'open'] }}"
+                  - "{{ not (night_position_when_tilted and treat_open_as_tilted) }}"
+                sequence:
+                  - action: cover.set_cover_position
+                    target:
+                      entity_id: !input cover
+                    data:
+                      position: !input night_ventilation_position
+            default:
+              # Nacht-Zielposition über 0 braucht Positionsangaben —
+              # sonst (und beim Standard 0) wird komplett geschlossen
+              - if:
+                  - "{{ night_position | int(0) > 0 and state_attr(cover_entity, 'current_position') is not none }}"
+                then:
+                  - condition: *night_position_allowed
+                  - action: cover.set_cover_position
+                    target:
+                      entity_id: !input cover
+                    data:
+                      position: "{{ night_position | int(0) }}"
+                else:
+                  - if:
+                      - >-
+                        {{ not (state_attr(cover_entity, 'current_position') | int(-1) == 0
+                               and states(cover_entity) in ['open', 'closed']
+                               and not state_attr(cover_entity, 'assumed_state')) }}
+                    then:
+                      - action: cover.close_cover
+                        target:
+                          entity_id: !input cover
+
+      # --- STURMSCHUTZ ---
+      - conditions:
+          - condition: trigger
+            id: storm_detected
+          - >-
+            {{ force_storm_action
+               or window_sensor is not string
+               or (states(window_sensor) | lower) in ['off', 'closed'] }}
+        sequence:
+          # Beschattungs-Status zurücksetzen: Die Sturm-Bewegung darf nicht als
+          # manueller Eingriff gewertet werden — sobald der Wind nachlässt, soll
+          # der nächste Tick wieder frisch beschatten können
+          - if:
+              - "{{ shading_status_helper is string and is_state(shading_status_helper, 'on') }}"
+            then:
+              - action: input_boolean.turn_off
+                target:
+                  entity_id: "{{ shading_status_helper }}"
+          - if:
+              - "{{ not panzer_mode }}"
+            then:
+              # Auch die Sturm-Öffnung reißt einen festgefrorenen Panzer ab —
+              # bei Frost deshalb nur bis zur schonenden Maximal-Position
+              - if:
+                  - "{{ frost_active and state_attr(cover_entity, 'current_position') is not none }}"
+                then:
+                  # Nur aufwärts. Während der Fahrt kann die Position nachhinken.
+                  - condition: >-
+                      {% set pos = state_attr(cover_entity, 'current_position') %}
+                      {{ states(cover_entity) in ['open', 'closed']
+                         and not state_attr(cover_entity, 'assumed_state')
+                         and pos is number and pos is not boolean
+                         and 0 <= pos < frost_max_position <= 100 }}
+                  - action: cover.set_cover_position
+                    target:
+                      entity_id: !input cover
+                    data:
+                      position: !input frost_max_position
+                else:
+                  - action: cover.open_cover
+                    target:
+                      entity_id: !input cover
+            else:
+              - action: cover.close_cover
+                target:
+                  entity_id: !input cover
+
+      # --- PAUSE BEENDET: ZUSTAND NACHHOLEN ---
+      - conditions:
+          - condition: trigger
+            id: pause_ended
+          # Nur nachholen, wenn VOR diesem Helfer-Wechsel wirklich pausiert war:
+          # Bei mehreren Helfern feuert der Trigger auch bei Wechseln, die die
+          # (nie aktive) Pause gar nicht beendet haben — dann darf hier nichts passieren
+          - >-
+            {% set helpers = [pause_boolean] if pause_boolean is string else pause_boolean %}
+            {% set pausing = 'on' if pause_mode == 'on_pauses' else 'off' %}
+            {% set ns = namespace(all = helpers | length > 0) %}
+            {% for h in helpers %}
+              {% set st = trigger.from_state.state if h == trigger.entity_id else states(h) %}
+              {% if st != pausing %}{% set ns.all = false %}{% endif %}
+            {% endfor %}
+            {{ ns.all }}
+        sequence:
+          # Beschattungs-Status freigeben: Während der Pause ist der Sollwert
+          # weitergewandert — ohne Freigabe würde der erste Tick die Abweichung
+          # als manuellen Eingriff werten und bis Tagesende nicht mehr beschatten
+          - if:
+              - "{{ shading_status_helper is string and is_state(shading_status_helper, 'on') }}"
+            then:
+              - action: input_boolean.turn_off
+                target:
+                  entity_id: "{{ shading_status_helper }}"
+          # Verpassten Nachtmodus nachholen — "nachts offen" wäre der schlimmste
+          # während der Pause verpasste Zustand. Sturm hat weiterhin Vorrang.
+          - variables:
+              wind_now: >-
+                {% if storm_wind_sensor is string %}
+                  {{ states(storm_wind_sensor) | float(0) }}
+                {% elif weather_entity is string %}
+                  {{ state_attr(weather_entity, 'wind_speed') | float(0) }}
+                {% else %}
+                  0
+                {% endif %}
+          - if:
+              - "{{ night_mode_on }}"
+              - "{{ not storm_enabled or (wind_now | float(0)) < wind_speed_threshold }}"
+            then:
+              - choose:
+                  - conditions:
+                      - >-
+                        {{ window_sensor is string
+                           and ((states(window_sensor) | lower) == 'tilted'
+                                or (treat_open_as_tilted and (states(window_sensor) | lower) in ['on', 'open'])) }}
+                      # Gilt die Zielposition für nachts auch bei gekipptem Fenster,
+                      # geht es unten weiter wie bei geschlossenem Fenster
+                      - "{{ not night_position_when_tilted }}"
+                    sequence:
+                      - action: cover.set_cover_position
+                        target:
+                          entity_id: !input cover
+                        data:
+                          position: !input tilted_position
+                  - conditions:
+                      - "{{ window_sensor is string and (states(window_sensor) | lower) in ['on', 'open'] }}"
+                      - "{{ not (night_position_when_tilted and treat_open_as_tilted) }}"
+                    sequence:
+                      - action: cover.set_cover_position
+                        target:
+                          entity_id: !input cover
+                        data:
+                          position: !input night_ventilation_position
+                default:
+                  - if:
+                      - "{{ night_position | int(0) > 0 and state_attr(cover_entity, 'current_position') is not none }}"
+                    then:
+                      - condition: *night_position_allowed
+                      - action: cover.set_cover_position
+                        target:
+                          entity_id: !input cover
+                        data:
+                          position: "{{ night_position | int(0) }}"
+                    else:
+                      - if:
+                          - >-
+                            {{ not (state_attr(cover_entity, 'current_position') | int(-1) == 0
+                                   and states(cover_entity) in ['open', 'closed']
+                                   and not state_attr(cover_entity, 'assumed_state')) }}
+                        then:
+                          - action: cover.close_cover
+                            target:
+                              entity_id: !input cover
+
+      # --- SONNENSCHUTZ ---
+      - conditions:
+          - condition: trigger
+            id: shading_tick
+        sequence:
+          # Fehlkonfiguration laut machen: Blueprints kennen keine bedingten
+          # Pflichtfelder — ohne diesen Hinweis bliebe ein aktivierter Sonnenschutz
+          # ohne Status-Helfer einfach still wirkungslos
+          - if:
+              - "{{ shading_status_helper is not string }}"
+            then:
+              - action: persistent_notification.create
+                data:
+                  notification_id: "rollladen_helfer_fehlt_{{ cover_entity | slugify }}"
+                  title: "Rollladensteuerung: Status-Helfer fehlt"
+                  message: >-
+                    Der Sonnenschutz für "{{ state_attr(cover_entity, 'friendly_name') or cover_entity }}"
+                    ist aktiviert, aber es ist kein Status-Helfer (input_boolean)
+                    ausgewählt — die Beschattung bleibt dadurch wirkungslos.
+                    Bitte in der Automation einen Helfer auswählen oder den
+                    Sonnenschutz deaktivieren.
+              - stop: "Sonnenschutz aktiviert, aber kein Status-Helfer konfiguriert"
+          - variables:
+              sun_elevation: "{{ state_attr('sun.sun', 'elevation') | float(0) }}"
+              sun_azimuth: "{{ state_attr('sun.sun', 'azimuth') | float(0) }}"
+              az_diff: "{{ ((sun_azimuth - window_azimuth + 180) % 360) - 180 }}"
+              # Höchstgrenze bewusst ohne Hysterese: Die Sonnenhöhe ist berechnet
+              # (kein Messrauschen) und kreuzt die Grenze höchstens einmal je Richtung
+              # und Tag. Gilt auch für Sonnenheizen (gleiche Rechnung dort)
+              sun_in_window: >-
+                {{ sun_elevation >= shading_min_elevation
+                   and sun_elevation <= shading_max_elevation
+                   and az_diff >= (0 - shading_fov_left)
+                   and az_diff <= shading_fov_right }}
+              outdoor_temp: >-
+                {% if shading_temp_sensor is string %}
+                  {{ states(shading_temp_sensor) | float(-99) }}
+                {% elif weather_entity is string %}
+                  {{ state_attr(weather_entity, 'temperature') | float(-99) }}
+                {% else %}
+                  -99
+                {% endif %}
+              wind_now: >-
+                {% if storm_wind_sensor is string %}
+                  {{ states(storm_wind_sensor) | float(0) }}
+                {% elif weather_entity is string %}
+                  {{ state_attr(weather_entity, 'wind_speed') | float(0) }}
+                {% else %}
+                  0
+                {% endif %}
+              storm_ok: "{{ not storm_enabled or (wind_now | float(0)) < wind_speed_threshold }}"
+              # Ist die Temperaturquelle gerade verfügbar? Ein kurzer unavailable-Blip
+              # (Integrations-Reload, Funk-Aussetzer) darf eine laufende Beschattung
+              # nicht beenden — unavailable heißt "Zustand halten", nicht "abbrechen"
+              temp_available: >-
+                {% if shading_temp_sensor is string %}
+                  {{ has_value(shading_temp_sensor) }}
+                {% elif weather_entity is string %}
+                  {{ has_value(weather_entity) and state_attr(weather_entity, 'temperature') is not none }}
+                {% else %}
+                  false
+                {% endif %}
+              # Ohne Lux-Sensor bleibt der Wetterfilter bei Ausfall durchlässig.
+              # Mit Sensor braucht es für Start und Nachführen eine positive
+              # Meldung. Nicht erreichbare Quellen zählen in keine Richtung.
+              lux_enabled: "{{ shading_illuminance_sensor is string and shading_illuminance_sensor | length > 0 }}"
+              lux_now: >-
+                {% set value = states(shading_illuminance_sensor) if lux_enabled else none -%}
+                {{ value | float if is_number(value) and value | float >= 0 else none }}
+              weather_available: >-
+                {{ shading_weather_states | length > 0 and weather_entity is string
+                   and weather_entity | length > 0 and has_value(weather_entity) }}
+              shading_light_ok: >-
+                {{ (not lux_enabled and not weather_available)
+                   or (weather_available and states(weather_entity) in shading_weather_states)
+                   or (lux_now is number and lux_now >= shading_illuminance_threshold) }}
+              # Ein Ende braucht von allen verfügbaren Quellen ein Nein.
+              # Bei wechselnden Wetterlagen beginnt die Wartezeit von vorn.
+              weather_bad_stable: >-
+                {{ weather_available and states(weather_entity) not in shading_weather_states
+                   and (as_timestamp(now()) - as_timestamp(states[weather_entity].last_changed)) > 600 }}
+              shading_light_low: >-
+                {{ (weather_available or lux_now is number)
+                   and (not weather_available or weather_bad_stable)
+                   and (lux_now is not number
+                        or (lux_now < shading_illuminance_threshold
+                            and lux_now <= [0, shading_illuminance_threshold - shading_illuminance_hysteresis] | max)) }}
+              # Freigabe-Entität (PV, Lux, Anwesenheit, …): ohne gesetzte Entität
+              # immer erlaubt; bei unavailable startet nichts Neues (kein is_state-
+              # Treffer), eine laufende Beschattung läuft aber weiter
+              enable_ok: >-
+                {{ shading_enable_entity is not string
+                   or is_state(shading_enable_entity, 'on') }}
+              # Beenden nur bei STABIL ausgeschalteter Freigabe (>= 10 Minuten) —
+              # gleiche Trägheit wie beim Wetterlagen-Filter, damit eine flatternde
+              # PV-/Lux-Quelle den Rollladen nicht im 5-Minuten-Takt fahren lässt
+              enable_off_stable: >-
+                {{ shading_enable_entity is string
+                   and states(shading_enable_entity) == 'off'
+                   and (as_timestamp(now()) - as_timestamp(states[shading_enable_entity].last_changed)) > 600 }}
+              # Zeitfenster: "ab" == "bis" (Standard 00:00/00:00) = keine Einschränkung,
+              # "ab" > "bis" = über Mitternacht. Die "bis"-Uhrzeit zählt nicht mehr dazu
+              shading_time_ok: >-
+                {% set t_from = today_at(shading_time_from) %}
+                {% set t_until = today_at(shading_time_until) %}
+                {% set t_now = now() %}
+                {{ t_from == t_until
+                   or (t_from < t_until and t_from <= t_now and t_now < t_until)
+                   or (t_from > t_until and (t_now >= t_from or t_now < t_until)) }}
+          - choose:
+              # Beschattung starten / der Sonne nachführen
+              - conditions:
+                  - "{{ sun_in_window and (shading_ignore_temperature or outdoor_temp >= shading_temp_threshold) }}"
+                  - "{{ storm_ok }}"
+                  - "{{ shading_light_ok }}"
+                  # Ein unklarer Kontakt gibt keine neue Lux-Fahrt frei.
+                  - >-
+                    {{ not lux_enabled or window_sensor is not string
+                       or (states(window_sensor) | lower) in ['off', 'closed', 'tilted', 'on', 'open'] }}
+                  - "{{ enable_ok }}"
+                  - "{{ shading_time_ok }}"
+                  - "{{ not night_mode_on }}"
+                  - >-
+                    {{ force_shading
+                       or treat_open_as_tilted
+                       or window_sensor is not string
+                       or (states(window_sensor) | lower) not in ['on', 'open'] }}
+                sequence:
+                  - variables:
+                      # Höhe (über dem Boden), auf der ein Sonnenstrahl die Fensterebene
+                      # durchqueren darf, damit er maximal shading_depth tief in den Raum fällt
+                      ray_height: >-
+                        {{ shading_depth * tan(sun_elevation * pi / 180)
+                           / ([cos(az_diff * pi / 180), 0.087] | max) }}
+                      target_position: >-
+                        {% set glass_free = [[(ray_height - window_sill_height) / window_height * 100, 0] | max, 100] | min %}
+                        {% set a = glass_bottom_position | int(0) %}
+                        {% set b = glass_top_position | int(100) %}
+                        {% if b <= a %}{% set a = 0 %}{% set b = 100 %}{% endif %}
+                        {% set p = (a + glass_free * (b - a) / 100) | round(0) | int %}
+                        {% set p = [p, shading_min_position | int] | max %}
+                        {% set p = [p, 100] | min %}
+                        {% if window_sensor is string and (states(window_sensor) | lower) in ['tilted', 'on', 'open'] %}
+                          {{ [p, tilted_position | int] | max }}
+                        {% else %}
+                          {{ p }}
+                        {% endif %}
+                      current_position: "{{ state_attr(cover_entity, 'current_position') | int(-1) }}"
+                  - condition: "{{ current_position >= 0 }}"
+                  - variables:
+                      deviation: "{{ (current_position - target_position | int) | abs }}"
+                      # Motorschonung: Zeit seit der letzten Bewegung über last_updated —
+                      # Teilfahrten ändern oft nur current_position, nicht den State.
+                      # 60 s Toleranz, weil eigene Fahrten erst Sekunden nach dem Tick
+                      # enden (sonst würden aus 15 Minuten effektiv 20)
+                      move_interval_ok: >-
+                        {% set s = states[cover_entity] %}
+                        {{ (min_move_interval | float(0)) <= 0
+                           or s is none
+                           or (as_timestamp(now()) - as_timestamp(s.last_updated)) >= (min_move_interval | float(0)) * 60 - 60 }}
+                      # Manueller Eingriff abgelaufen: Dauer gesetzt und der Rollladen
+                      # steht seit mindestens so vielen Minuten still. Wie beim
+                      # Mindestabstand über last_updated statt last_changed — viele
+                      # Cover melden eine Teilfahrt nur über current_position, der State
+                      # bleibt 'open' und last_changed alt (Wartezeit wäre sofort um)
+                      override_expired: >-
+                        {% set s = states[cover_entity] %}
+                        {{ shading_override_duration | int(0) > 0
+                           and s is not none
+                           and (as_timestamp(now()) - as_timestamp(s.last_updated))
+                               >= shading_override_duration | int(0) * 60 }}
+                  - if:
+                      - "{{ is_state(shading_status_helper, 'on') }}"
+                    then:
+                      # Beschattung läuft bereits: nur kleine Abweichungen nachführen.
+                      # Große Abweichungen können nicht vom Sonnenstand kommen (der
+                      # wandert pro Tick nur wenige Prozent) — das war ein manueller
+                      # Eingriff und wird bis zum Beschattungs-Ende respektiert — mit
+                      # gesetzter Dauer nur, bis der Rollladen so lange stillsteht.
+                      # Der Mindestabstand bremst nur dieses Nachführen; Beginn und
+                      # Ende der Beschattung laufen immer sofort.
+                      - if:
+                          - "{{ deviation >= shading_min_change and (deviation <= shading_override_threshold or override_expired) }}"
+                          - "{{ move_interval_ok }}"
+                        then:
+                          - action: cover.set_cover_position
+                            target:
+                              entity_id: !input cover
+                            data:
+                              position: "{{ target_position }}"
+                    else:
+                      # Beschattung beginnt: Anfangsbewegung immer ausführen
+                      - action: input_boolean.turn_on
+                        target:
+                          entity_id: "{{ shading_status_helper }}"
+                      - if:
+                          - "{{ deviation >= shading_min_change }}"
+                        then:
+                          - action: cover.set_cover_position
+                            target:
+                              entity_id: !input cover
+                            data:
+                              position: "{{ target_position }}"
+              # Beschattung beenden
+              - conditions:
+                  - "{{ is_state(shading_status_helper, 'on') }}"
+                  - >-
+                    {{ (not sun_in_window)
+                       or (not shading_ignore_temperature and temp_available
+                           and outdoor_temp <= (shading_temp_threshold - shading_temp_hysteresis))
+                       or shading_light_low
+                       or enable_off_stable
+                       or not shading_time_ok }}
+                  - "{{ not night_mode_on }}"
+                sequence:
+                  - action: input_boolean.turn_off
+                    target:
+                      entity_id: "{{ shading_status_helper }}"
+                  # Nur das Öffnen begrenzen. Ein bloßes Minimum würde einen
+                  # schon weiter geöffneten Rollladen zur Frostgrenze absenken.
+                  - variables:
+                      current_position: "{{ state_attr(cover_entity, 'current_position') | int(-1) }}"
+                      shading_end_target: >-
+                        {% set goal = shading_end_position | int(100) %}
+                        {% set limit = frost_max_position | int(100) %}
+                        {% if not frost_active or goal <= limit or current_position > goal %}
+                          {{ goal }}
+                        {% elif 0 <= current_position < limit %}
+                          {{ limit }}
+                        {% else %}
+                          {{ none }}
+                        {% endif %}
+                  - if:
+                      # Ein niedrigeres Endziel darf die offene Tür nicht
+                      # versperren, wenn der Helligkeitsfilter greift.
+                      - >-
+                        {{ not lux_enabled
+                           or (shading_end_target is number and shading_end_target != current_position
+                               and (shading_end_target == 100
+                                    or (current_position >= 0
+                                        and (shading_end_target > current_position
+                                             or window_sensor is not string
+                                             or (states(window_sensor) | lower) in ['off', 'closed'])))) }}
+                      - >-
+                        {{ not frost_active
+                           or (shading_end_target is number and shading_end_target != current_position) }}
+                    then:
+                      - action: cover.set_cover_position
+                        target:
+                          entity_id: !input cover
+                        data:
+                          position: "{{ shading_end_target }}"
+                  # Wie beim Morgens-Öffnen: Endet die Beschattung während des Lüftens,
+                  # ist die gemerkte Ausgangsposition veraltet — sonst holt das
+                  # Zurückfahren nach dem Schließen die alte Beschattungs-Position zurück
+                  - if:
+                      - "{{ window_sensor is string and (states(window_sensor) | lower) not in ['off', 'closed'] }}"
+                      - "{{ expand('scene.reclose_' ~ (cover_entity | slugify)) | count > 0 }}"
+                    then:
+                      - action: scene.delete
+                        target:
+                          entity_id: "{{ 'scene.reclose_' ~ (cover_entity | slugify) }}"
+
+      # --- SONNENHEIZEN (Winter) ---
+      - conditions:
+          - condition: trigger
+            id: solar_heating_tick
+        sequence:
+          - if:
+              - "{{ solar_heating_status_helper is not string }}"
+            then:
+              - action: persistent_notification.create
+                data:
+                  notification_id: "rollladen_heizhelfer_fehlt_{{ cover_entity | slugify }}"
+                  title: "Rollladensteuerung: Status-Helfer fehlt"
+                  message: >-
+                    Sonnenheizen für "{{ state_attr(cover_entity, 'friendly_name') or cover_entity }}"
+                    ist aktiviert, aber es ist kein eigener Status-Helfer (input_boolean)
+                    ausgewählt — das Feature bleibt dadurch wirkungslos.
+                    Bitte in der Automation einen Helfer auswählen oder Sonnenheizen
+                    deaktivieren.
+              - stop: "Sonnenheizen aktiviert, aber kein Status-Helfer konfiguriert"
+          - variables:
+              sun_elevation: "{{ state_attr('sun.sun', 'elevation') | float(0) }}"
+              sun_azimuth: "{{ state_attr('sun.sun', 'azimuth') | float(0) }}"
+              az_diff: "{{ ((sun_azimuth - window_azimuth + 180) % 360) - 180 }}"
+              sun_in_window: >-
+                {{ sun_elevation >= shading_min_elevation
+                   and sun_elevation <= shading_max_elevation
+                   and az_diff >= (0 - shading_fov_left)
+                   and az_diff <= shading_fov_right }}
+              # Fallback +99 (statt -99 wie beim Sonnenschutz): fehlt die
+              # Temperaturquelle, soll die "<= Schwelle"-Prüfung sicher scheitern,
+              # damit Sonnenheizen ohne Datenquelle einfach aus bleibt statt zu spinnen
+              outdoor_temp: >-
+                {% if shading_temp_sensor is string %}
+                  {{ states(shading_temp_sensor) | float(99) }}
+                {% elif weather_entity is string %}
+                  {{ state_attr(weather_entity, 'temperature') | float(99) }}
+                {% else %}
+                  99
+                {% endif %}
+              # Ein unavailable-Blip der Temperaturquelle darf die Einmal-Semantik
+              # nicht brechen (sonst: Helfer-Reset -> erneutes Aufdrängen nach Blip)
+              temp_available: >-
+                {% if shading_temp_sensor is string %}
+                  {{ has_value(shading_temp_sensor) }}
+                {% elif weather_entity is string %}
+                  {{ has_value(weather_entity) and state_attr(weather_entity, 'temperature') is not none }}
+                {% else %}
+                  false
+                {% endif %}
+              # Wetterlagen-Filter wie beim Sonnenschutz: ohne Auswahl, ohne
+              # Wetter-Entität oder bei unavailable/unknown immer erlaubt
+              weather_ok: >-
+                {{ solar_heating_weather_states | length == 0
+                   or not (weather_entity is string)
+                   or states(weather_entity) in ['unknown', 'unavailable']
+                   or states(weather_entity) in solar_heating_weather_states }}
+              # Beenden (= Status freigeben für die nächste Sonnenphase) nur bei
+              # STABIL unpassender Wetterlage (>= 10 Minuten), siehe Sonnenschutz
+              weather_bad_stable: >-
+                {{ solar_heating_weather_states | length > 0
+                   and weather_entity is string
+                   and states(weather_entity) not in ['unknown', 'unavailable']
+                   and states(weather_entity) not in solar_heating_weather_states
+                   and (as_timestamp(now()) - as_timestamp(states[weather_entity].last_changed)) > 600 }}
+              wind_now: >-
+                {% if storm_wind_sensor is string %}
+                  {{ states(storm_wind_sensor) | float(0) }}
+                {% elif weather_entity is string %}
+                  {{ state_attr(weather_entity, 'wind_speed') | float(0) }}
+                {% else %}
+                  0
+                {% endif %}
+              storm_ok: "{{ not storm_enabled or (wind_now | float(0)) < wind_speed_threshold }}"
+              # Motorschonung wie beim Nachführen der Beschattung (siehe dort)
+              move_interval_ok: >-
+                {% set s = states[cover_entity] %}
+                {{ (min_move_interval | float(0)) <= 0
+                   or s is none
+                   or (as_timestamp(now()) - as_timestamp(s.last_updated)) >= (min_move_interval | float(0)) * 60 - 60 }}
+          - choose:
+              # Sonnenheizen starten: heruntergelassenen Rollladen öffnen.
+              # Der Sturmschutz hat immer Vorrang: bei Starkwind wird nicht geöffnet
+              # (im Panzer-Modus wäre das direkt kontraproduktiv)
+              - conditions:
+                  - "{{ not is_state(solar_heating_status_helper, 'on') }}"
+                  - "{{ sun_in_window and outdoor_temp <= solar_heating_temp_threshold }}"
+                  - "{{ weather_ok }}"
+                  - "{{ not night_mode_on }}"
+                  - "{{ storm_ok }}"
+                  # Mindestabstand als Bedingung (nicht erst vor der Fahrt): Der Helfer
+                  # bleibt aus, der nächste Tick nach Ablauf öffnet regulär
+                  - "{{ move_interval_ok }}"
+                  - >-
+                    {{ state_attr(cover_entity, 'current_position') is not none
+                       and state_attr(cover_entity, 'current_position') | int(101) < solar_heating_min_position }}
+                sequence:
+                  # Frost begrenzt nur das Öffnen. Eine bewusst niedrigere
+                  # Zielposition bleibt erhalten, auch oberhalb der Frostgrenze.
+                  - variables:
+                      solar_target: >-
+                        {% set pos = state_attr(cover_entity, 'current_position') %}
+                        {% set goal = solar_heating_position | int(100) %}
+                        {% if not frost_active %}
+                          {{ goal if pos | float(-1) != goal else none }}
+                        {% elif states(cover_entity) not in ['open', 'closed']
+                                or state_attr(cover_entity, 'assumed_state')
+                                or pos is not number or pos is boolean
+                                or not (0 <= pos < solar_heating_min_position) %}
+                          {{ none }}
+                        {% elif pos > goal %}
+                          {{ goal }}
+                        {% elif pos < goal and pos < frost_max_position %}
+                          {{ [goal, frost_max_position] | min }}
+                        {% else %}
+                          {{ none }}
+                        {% endif %}
+                  - condition: "{{ solar_target is number }}"
+                  - action: cover.set_cover_position
+                    target:
+                      entity_id: !input cover
+                    data:
+                      position: "{{ solar_target }}"
+                  # Erst nach dem Fahrbefehl sperren. Ohne Fahrt darf der nächste
+                  # Tick z.B. nach dem Auftauen einen neuen Versuch machen.
+                  - action: input_boolean.turn_on
+                    target:
+                      entity_id: "{{ solar_heating_status_helper }}"
+                  # Wie beim Morgens-Öffnen: Öffnet Sonnenheizen während des Lüftens,
+                  # ist die gemerkte Ausgangsposition veraltet — sonst fährt das
+                  # Zurückfahren wieder zu, und der gesetzte Status-Helfer verhindert
+                  # ein erneutes Öffnen
+                  - if:
+                      - "{{ window_sensor is string and (states(window_sensor) | lower) not in ['off', 'closed'] }}"
+                      - "{{ expand('scene.reclose_' ~ (cover_entity | slugify)) | count > 0 }}"
+                    then:
+                      - action: scene.delete
+                        target:
+                          entity_id: "{{ 'scene.reclose_' ~ (cover_entity | slugify) }}"
+              # Sonnenheizen beenden: nur Status zurücksetzen, kein erzwungenes Schließen —
+              # der Rollladen bleibt offen, bis Nachtmodus/Fenster-Interaktion ihn regulär bewegen
+              - conditions:
+                  - "{{ is_state(solar_heating_status_helper, 'on') }}"
+                  - >-
+                    {{ (not sun_in_window)
+                       or (temp_available and outdoor_temp >= (solar_heating_temp_threshold + solar_heating_temp_hysteresis))
+                       or weather_bad_stable
+                       or night_mode_on }}
+                sequence:
+                  - action: input_boolean.turn_off
+                    target:
+                      entity_id: "{{ solar_heating_status_helper }}"
+
+      # --- MOSKITO-MODUS: LICHTER AUS ---
+      - conditions:
+          - condition: trigger
+            id: mosquito_lights
+          - condition: state
+            entity_id: sun.sun
+            state: below_horizon
+          - condition: time
+            after: !input mosquito_after_time
+        sequence:
+          - variables:
+              mosquito_area: >-
+                {{ mosquito_area_input if mosquito_area_input is string and mosquito_area_input
+                   else area_id(window_sensor) }}
+              lights_to_turn_off: >-
+                {% if mosquito_area %}
+                  {{ expand(area_entities(mosquito_area))
+                     | selectattr('domain', 'eq', 'light')
+                     | selectattr('state', 'eq', 'on')
+                     | map(attribute='entity_id')
+                     | reject('in', mosquito_exclude)
+                     | list }}
+                {% else %}
+                  {{ [] }}
+                {% endif %}
+          - condition: "{{ lights_to_turn_off | length > 0 }}"
+          - action: light.turn_off
+            target:
+              entity_id: "{{ lights_to_turn_off }}"
+
+      # --- BENACHRICHTIGUNG: FENSTER LANGE OFFEN/GEKIPPT (+ ERINNERUNGEN) ---
+      - conditions:
+          - condition: trigger
+            id:
+              - window_open_long
+              - window_tilted_long
+          - "{{ not (sleep_mode_boolean is string and is_state(sleep_mode_boolean, 'on')) }}"
+          # Ungültige Zusatz-Dienste zählen mit, damit die Log-Warnung auch kommt,
+          # wenn sie die einzigen Ziele sind (versendet wird dann nichts)
+          - >-
+            {{ device_name_map | length > 0
+               or notification_extra_services | length > 0
+               or notification_extra_parsed.invalid | length > 0 }}
+        sequence:
+          - variables:
+              state_word: "{{ 'offen' if trigger.id == 'window_open_long' else 'gekippt' }}"
+              timeout_used: "{{ notification_timeout if trigger.id == 'window_open_long' else notification_timeout_tilted }}"
+              has_area: "{{ use_area_name and area_name(window_sensor) is not none }}"
+              window_label: >-
+                {%- if has_area -%}
+                  {{ area_name(window_sensor) }}
+                {%- else -%}
+                  {{ state_attr(window_sensor, 'friendly_name') or window_sensor }}
+                {%- endif -%}
+              title_text: >-
+                {%- if has_area -%}
+                  Fenster {{ state_word }} in {{ window_label }}
+                {%- else -%}
+                  Fenster {{ state_word }}
+                {%- endif -%}
+              # Die Erinnerungen gehören zu genau dieser Offen-/Gekippt-Phase
+              notify_states: "{{ ['on', 'open'] if trigger.id == 'window_open_long' else ['tilted'] }}"
+              # Durchläufe = erste Meldung + Erinnerungen (Abstand 0 = nur die erste)
+              notify_rounds: >-
+                {{ 1 + (notification_repeat_max | int(0) if notification_repeat_interval | int(0) > 0 else 0) }}
+          # Ungültige Zusatz-Dienste nicht still verwerfen, sondern im Log melden
+          - if:
+              - "{{ notification_extra_parsed.invalid | length > 0 }}"
+            then:
+              - action: system_log.write
+                continue_on_error: true
+                data:
+                  level: warning
+                  message: >-
+                    Rollladensteuerung "{{ state_attr(cover_entity, 'friendly_name') or cover_entity }}":
+                    Zusatz-Benachrichtigungsdienste mit ungültigem Format ignoriert:
+                    {{ notification_extra_parsed.invalid | join(', ') }}
+                    (erwartet z.B. notify.alexa_media_kueche)
+          - repeat:
+              count: "{{ notify_rounds }}"
+              sequence:
+                # Vor jeder Erinnerung den Abstand abwarten. Jeder echte Zustandswechsel
+                # (zu, offen <-> gekippt, Sensor-Aussetzer) beendet die Phase sofort —
+                # sonst liefen nach einem Prellen zwei Erinnerungs-Schleifen parallel.
+                # "to: null" ignoriert Attribut-Änderungen und force_update-Meldungen
+                # mit unverändertem Zustand; das Abräumen erledigt der Schließen-Zweig
+                - if:
+                    - "{{ repeat.index > 1 }}"
+                  then:
+                    - wait_for_trigger:
+                        - trigger: state
+                          entity_id: !input window_sensor
+                          to: null
+                      timeout:
+                        minutes: !input notification_repeat_interval
+                      continue_on_timeout: true
+                    - if:
+                        - "{{ wait.trigger is not none }}"
+                      then:
+                        - stop: "Fenster-Zustand geändert, Erinnerungen beendet"
+                # Vor jedem Versand neu bewerten: Während des Wartens können sich
+                # Fenster, Schlafmodus, Pause und Geräte geändert haben
+                - variables:
+                    # "| lower": Enum-Sensoren melden Open/Tilted großgeschrieben
+                    same_phase: "{{ window_sensor is string and (states(window_sensor) | lower) in notify_states }}"
+                    sleep_now: "{{ sleep_mode_boolean is string and is_state(sleep_mode_boolean, 'on') }}"
+                    # Dieselbe Regel wie pause_active: ein gelöschter Helfer pausiert nie
+                    pause_now: >-
+                      {% set helpers = [pause_boolean] if pause_boolean is string else pause_boolean %}
+                      {% set pausing = 'on' if pause_mode == 'on_pauses' else 'off' %}
+                      {% set found = expand(helpers) | list %}
+                      {{ helpers | length > 0
+                         and found | length == helpers | length
+                         and found | rejectattr('state', 'eq', pausing) | list | length == 0 }}
+                    # Alle noch vorhandenen Geräte (entscheidet, ob es überhaupt Empfänger gibt)
+                    devices_now: >
+                      {% set ns = namespace(device_names=[]) %}
+                      {% for device_id in notification_device %}
+                        {% set device_name = device_attr(device_id, "name") %}
+                        {% if device_name %}
+                          {% set ns.device_names = ns.device_names + ["mobile_app_" + device_name | slugify] %}
+                        {% endif %}
+                      {% endfor %}
+                      {{ ns.device_names }}
+                    # Empfänger dieser Meldung: mit "Nur anwesend" nur Geräte, deren Person
+                    # zuhause ist. Maßgeblich ist der Geräte-Tracker der Companion App —
+                    # ist er einer Person zugeordnet, zählt deren Status, sonst der Tracker
+                    # selbst. Geräte ohne Tracker bekommen die Meldung immer (fail-safe).
+                    # Je Durchlauf neu bewertet: Wer bis zur nächsten Erinnerung nach Hause
+                    # kommt, bekommt sie. Das Abräumen beim Schließen geht an ALLE Geräte
+                    recipients: >-
+                      {% set ns = namespace(names=[]) %}
+                      {% for device_id in notification_device %}
+                        {% set device_name = device_attr(device_id, 'name') %}
+                        {% if device_name %}
+                          {% set dev = namespace(send=true) %}
+                          {% if notify_only_when_home %}
+                            {% set trackers = device_entities(device_id)
+                               | select('match', 'device_tracker\\.') | list %}
+                            {% if trackers | count > 0 %}
+                              {% set tracker = trackers | first %}
+                              {% set persons = states.person
+                                 | selectattr('attributes.device_trackers', 'defined')
+                                 | selectattr('attributes.device_trackers', 'contains', tracker)
+                                 | map(attribute='entity_id') | list %}
+                              {% set presence = persons | first if persons | count > 0 else tracker %}
+                              {% set dev.send = is_state(presence, 'home') %}
+                            {% endif %}
+                          {% endif %}
+                          {% if dev.send %}
+                            {% set ns.names = ns.names + ['mobile_app_' ~ (device_name | slugify)] %}
+                          {% endif %}
+                        {% endif %}
+                      {% endfor %}
+                      {{ ns.names }}
+                    minutes_open: "{{ (timeout_used + (repeat.index - 1) * notification_repeat_interval) | int }}"
+                    message_text: >-
+                      {%- if has_area -%}
+                        Das Fenster im Bereich '{{ window_label }}' ist seit über {{ minutes_open }} Minuten {{ state_word }}.
+                      {%- else -%}
+                        Fenster '{{ window_label }}' ist seit über {{ minutes_open }} Minuten {{ state_word }}.
+                      {%- endif -%}
+                - if:
+                    - "{{ not same_phase or (devices_now | length == 0 and notification_extra_services | length == 0) }}"
+                  then:
+                    - stop: "Fenster nicht mehr offen bzw. gekippt oder keine Empfänger, Erinnerungen beendet"
+                # Schlafmodus oder Pause: diese Erinnerung entfällt, zählt aber mit
+                - if:
+                    - "{{ not sleep_now and not pause_now }}"
+                  then:
+                    # Zusatz-Dienste je in einem eigenen Lauf (Event an diese Instanz):
+                    # continue_on_error fängt "Dienst nicht gefunden" nicht ab — ein
+                    # Tippfehler würde sonst den Versand an die übrigen Ziele und alle
+                    # weiteren Erinnerungen abbrechen. Vor den Geräten, damit auch ein
+                    # fehlerhaftes Gerät die Zusatz-Dienste nicht mitreißt
+                    - repeat:
+                        for_each: "{{ notification_extra_services }}"
+                        sequence:
+                          - event: s42_rollladen_zusatz_meldung
+                            event_data:
+                              cover: "{{ cover_entity }}"
+                              window: "{{ window_sensor }}"
+                              notify_service: "{{ repeat.item }}"
+                              title: "{{ title_text }}"
+                              message: "{{ message_text }}"
+                    # Niemand zuhause ("Nur anwesend"): an die Handys geht diese Runde nichts
+                    - repeat:
+                        for_each: "{{ recipients }}"
+                        sequence:
+                          # Ein einzelnes umbenanntes/entferntes Gerät darf den Versand an
+                          # die übrigen Geräte nicht abbrechen
+                          - action: "notify.{{ repeat.item }}"
+                            continue_on_error: true
+                            data:
+                              title: "{{ title_text }}"
+                              message: "{{ message_text }}"
+                              data:
+                                # Gleicher Tag pro Fenster: "gekippt" ersetzt eine ältere
+                                # "offen"-Meldung, eine Erinnerung die vorherige, und das
+                                # Schließen räumt sie wieder ab
+                                tag: "{{ notification_tag }}"
+                                actions:
+                                  - action: "{{ action_id }}"
+                                    title: Rollladen schließen
+
+      # --- BENACHRICHTIGUNG: VERSAND AN EINEN ZUSATZ-DIENST ---
+      - conditions:
+          - condition: trigger
+            id: notify_extra_target
+          # Nur selbst konfigurierte Ziele bedienen — das Event ist kein offener
+          # Versandkanal ("| string": ein reiner Ziffern-Name käme sonst als Zahl an)
+          - "{{ trigger.event.data.notify_service | default('') | string in notification_extra_services }}"
+        sequence:
+          # Titel und Text ohne Actions/Tag — fremde Dienste kennen diese Daten nicht
+          - if:
+              # Benachrichtigungs-Entität (neuere Integrationen) statt klassischem Dienst
+              - "{{ expand('notify.' ~ trigger.event.data.notify_service) | count > 0 }}"
+            then:
+              - action: notify.send_message
+                continue_on_error: true
+                target:
+                  entity_id: "notify.{{ trigger.event.data.notify_service }}"
+                data:
+                  title: "{{ trigger.event.data.title }}"
+                  message: "{{ trigger.event.data.message }}"
+            else:
+              - action: "notify.{{ trigger.event.data.notify_service }}"
+                continue_on_error: true
+                data:
+                  title: "{{ trigger.event.data.title }}"
+                  message: "{{ trigger.event.data.message }}"
+
+      # --- FENSTER WIEDER ZU: BENACHRICHTIGUNG ABRÄUMEN + NACHT NACHHOLEN ---
+      - conditions:
+          - condition: trigger
+            id: window_closed
+        sequence:
+          - if:
+              - "{{ device_name_map | length > 0 }}"
+            then:
+              - repeat:
+                  for_each: "{{ device_name_map }}"
+                  sequence:
+                    - action: "notify.{{ repeat.item }}"
+                      continue_on_error: true
+                      data:
+                        message: clear_notification
+                        data:
+                          tag: "{{ notification_tag }}"
+          # Nachtmodus nachholen: Blieb das Fenster länger offen als das
+          # Rückfahr-Zeitfenster, gibt es keinen wartenden Lauf mehr, der beim
+          # Schließen reagiert — der Rollladen bliebe sonst die ganze Nacht in
+          # der Lüftungsposition stehen. Läuft der wartende Lauf noch, kommen
+          # beide zum selben Ergebnis (Schließen) — das ist unkritisch.
+          # window_closed ist von der Pausen-Ausnahme fürs Aufräumen erfasst,
+          # deshalb wird die Pause hier explizit geprüft; Sturm hat Vorrang.
+          - variables:
+              wind_now: >-
+                {% if storm_wind_sensor is string %}
+                  {{ states(storm_wind_sensor) | float(0) }}
+                {% elif weather_entity is string %}
+                  {{ state_attr(weather_entity, 'wind_speed') | float(0) }}
+                {% else %}
+                  0
+                {% endif %}
+          - if:
+              - "{{ night_mode_on }}"
+              # Nur nach einem ECHTEN Schließ-Vorgang nachziehen: Ein Sensor-Blip
+              # (unavailable -> closed bei Zigbee-Reconnect oder Integrations-Reload)
+              # darf einen nachts bewusst manuell geöffneten Rollladen nicht zufahren
+              - >-
+                {{ trigger.from_state is not none
+                   and (trigger.from_state.state | lower) in ['on', 'open', 'tilted'] }}
+              - "{{ not pause_active }}"
+              - "{{ not emergency_active }}"
+              - "{{ not (storm_enabled and not panzer_mode and (wind_now | float(0)) >= wind_speed_threshold) }}"
+            then:
+              - if:
+                  - "{{ night_position | int(0) > 0 and state_attr(cover_entity, 'current_position') is not none }}"
+                then:
+                  - condition: *night_position_allowed
+                  - action: cover.set_cover_position
+                    target:
+                      entity_id: !input cover
+                    data:
+                      position: "{{ night_position | int(0) }}"
+                else:
+                  - if:
+                      - >-
+                        {{ not (state_attr(cover_entity, 'current_position') | int(-1) == 0
+                               and states(cover_entity) in ['open', 'closed']
+                               and not state_attr(cover_entity, 'assumed_state')) }}
+                    then:
+                      - action: cover.close_cover
+                        target:
+                          entity_id: !input cover
+
+      # --- NOTIFICATION-ACTION: ROLLLADEN SCHLIESSEN ---
+      - conditions:
+          - condition: trigger
+            id: close_shutter_action
+          - "{{ trigger.event.data.action == action_id }}"
+        sequence:
+          - action: cover.close_cover
+            target:
+              entity_id: !input cover
+
+      # --- FENSTER-INTERAKTION (KIPPEN/ÖFFNEN + ZURÜCKFAHREN) ---
+      - conditions:
+          - condition: trigger
+            id: window_change
+        sequence:
+          - variables:
+              reclose_scene: "scene.reclose_{{ cover_entity | slugify }}"
+          # Ausgangsposition nur beim Übergang aus "geschlossen" sichern — sonst
+          # überschreibt Kippen→Öffnen den Snapshot mit der Kipp-Position. Nach
+          # unavailable/unknown nur sichern, wenn noch KEIN Snapshot existiert:
+          # nach einem HA-Neustart fehlt er (Szene weg), aber bei einem Sensor-Blip
+          # am offenen Fenster würde er sonst mit der Offen-Position überschrieben
+          - if:
+              - >-
+                {{ trigger.from_state is not none
+                   and ((trigger.from_state.state | lower) in ['off', 'closed']
+                        or (trigger.from_state.state in ['unavailable', 'unknown']
+                            and expand(reclose_scene) | count == 0)) }}
+            then:
+              - action: scene.create
+                data:
+                  scene_id: "{{ 'reclose_' ~ (cover_entity | slugify) }}"
+                  snapshot_entities:
+                    - "{{ cover_entity }}"
+          - choose:
+              # Nachts mit "Zielposition für nachts auch bei gekipptem Fenster":
+              # Kippen fährt nicht hoch, sondern wie das Schließen auf die
+              # Nacht-Zielposition (z.B. von offen auf gekippt). Sturm hat Vorrang
+              # (außer im Panzer-Modus)
+              - conditions:
+                  - "{{ night_position_when_tilted and night_mode_on }}"
+                  - >-
+                    {{ (trigger.to_state.state | lower) == 'tilted'
+                       or (treat_open_as_tilted and (trigger.to_state.state | lower) in ['on', 'open']) }}
+                sequence:
+                  - variables:
+                      wind_now: >-
+                        {% if storm_wind_sensor is string %}
+                          {{ states(storm_wind_sensor) | float(0) }}
+                        {% elif weather_entity is string %}
+                          {{ state_attr(weather_entity, 'wind_speed') | float(0) }}
+                        {% else %}
+                          0
+                        {% endif %}
+                  - if:
+                      - "{{ not (storm_enabled and not panzer_mode and (wind_now | float(0)) >= wind_speed_threshold) }}"
+                    then:
+                      - if:
+                          - "{{ night_position | int(0) > 0 and state_attr(cover_entity, 'current_position') is not none }}"
+                        then:
+                          - condition: *night_position_allowed
+                          - action: cover.set_cover_position
+                            target:
+                              entity_id: !input cover
+                            data:
+                              position: "{{ night_position | int(0) }}"
+                        else:
+                          - if:
+                              - >-
+                                {{ not (state_attr(cover_entity, 'current_position') | int(-1) == 0
+                                       and states(cover_entity) in ['open', 'closed']
+                                       and not state_attr(cover_entity, 'assumed_state')) }}
+                            then:
+                              - action: cover.close_cover
+                                target:
+                                  entity_id: !input cover
+              - conditions:
+                  - >-
+                    {{ (trigger.to_state.state | lower) == 'tilted'
+                       or (treat_open_as_tilted and (trigger.to_state.state | lower) in ['on', 'open']) }}
+                  - "{{ state_attr(cover_entity, 'current_position') | int(101) < tilted_position }}"
+                sequence:
+                  - action: cover.set_cover_position
+                    target:
+                      entity_id: !input cover
+                    data:
+                      position: !input tilted_position
+              - conditions:
+                  - "{{ (trigger.to_state.state | lower) in ['on', 'open'] }}"
+                  - "{{ not treat_open_as_tilted }}"
+                  - "{{ not night_mode_on }}"
+                  # Bei aktiver erzwungener Beschattung bleibt der Rollladen unten
+                  - "{{ not (force_shading and shading_status_helper is string and is_state(shading_status_helper, 'on')) }}"
+                sequence:
+                  # Bei Frost nur bis zur schonenden Maximal-Position öffnen
+                  - if:
+                      - "{{ frost_active and state_attr(cover_entity, 'current_position') is not none }}"
+                    then:
+                      - if:
+                          - "{{ state_attr(cover_entity, 'current_position') | int(101) < frost_max_position | int(100) }}"
+                        then:
+                          - action: cover.set_cover_position
+                            target:
+                              entity_id: !input cover
+                            data:
+                              position: !input frost_max_position
+                    else:
+                      - if:
+                          - >-
+                            {{ not (state_attr(cover_entity, 'current_position') | int(-1) == 100
+                                   and states(cover_entity) in ['open', 'closed']
+                                   and not state_attr(cover_entity, 'assumed_state')) }}
+                        then:
+                          - action: cover.open_cover
+                            target:
+                              entity_id: !input cover
+                  # Beschattungs-Status freigeben: Das Öffnen fürs Lüften ist kein
+                  # manueller Eingriff — nach dem Schließen (oder Timeout) darf der
+                  # nächste Tick wieder beschatten, statt bis Tagesende zu pausieren
+                  - if:
+                      - "{{ shading_status_helper is string and is_state(shading_status_helper, 'on') }}"
+                    then:
+                      - action: input_boolean.turn_off
+                        target:
+                          entity_id: "{{ shading_status_helper }}"
+              # Nachts nur bis zur Lüftungsposition öffnen statt komplett
+              - conditions:
+                  - "{{ (trigger.to_state.state | lower) in ['on', 'open'] }}"
+                  - "{{ not treat_open_as_tilted }}"
+                  - "{{ night_mode_on }}"
+                  - "{{ state_attr(cover_entity, 'current_position') | int(101) < night_ventilation_position }}"
+                sequence:
+                  - action: cover.set_cover_position
+                    target:
+                      entity_id: !input cover
+                    data:
+                      position: !input night_ventilation_position
+          - wait_for_trigger:
+              - trigger: state
+                entity_id: !input window_sensor
+                to:
+                  - "off"
+                  - "closed"
+                  - "Closed"
+                for:
+                  seconds: 2
+            timeout:
+              minutes: !input reclose_timeout
+            continue_on_timeout: true
+          # Zustand NACH dem Warten neu bewerten — währenddessen können Nachtmodus
+          # oder Sturm aktiv geworden sein, dann darf der Snapshot nicht zurückgeholt werden
+          - variables:
+              # Gleiche Logik wie night_mode_on oben, mit Uhrzeit und Sonnenhöhe von jetzt
+              night_mode_on_now: >-
+                {% if night_mode_source not in ['time', 'sun'] %}
+                  {{ night_mode_boolean is string and is_state(night_mode_boolean, 'on') }}
+                {% elif night_time_window | count == 3 %}
+                  {% set t = now().strftime('%H:%M:%S') %}
+                  {% set s = night_time_window[0] %}
+                  {% set e = night_time_window[1] %}
+                  {% set l = night_time_window[2] %}
+                  {% set elev = state_attr('sun.sun', 'elevation') %}
+                  {{ ((s <= t < e) if s <= e else (t >= s or t < e))
+                     and (((l <= t < e) if l <= e else (t >= l or t < e))
+                          or (elev is number and elev < night_sun_elevation | float(-3))) }}
+                {% else %}
+                  {{ false }}
+                {% endif %}
+              pause_now: >-
+                {% set helpers = [pause_boolean] if pause_boolean is string else pause_boolean %}
+                {% set pausing = 'on' if pause_mode == 'on_pauses' else 'off' %}
+                {% set found = expand(helpers) | list %}
+                {{ helpers | length > 0
+                   and found | length == helpers | length
+                   and found | rejectattr('state', 'eq', pausing) | list | length == 0 }}
+              wind_now: >-
+                {% if storm_wind_sensor is string %}
+                  {{ states(storm_wind_sensor) | float(0) }}
+                {% elif weather_entity is string %}
+                  {{ state_attr(weather_entity, 'wind_speed') | float(0) }}
+                {% else %}
+                  0
+                {% endif %}
+              storm_now: "{{ storm_enabled and (wind_now | float(0)) >= wind_speed_threshold }}"
+              # Nachtposition neu: der Lauf kann über die zweite Schließzeit
+              # hinweg gewartet haben. Die beim Start gemerkte Sonderposition
+              # würde das Fenster danach wieder auf die Lichtstellung fahren.
+              night_position: >-
+                {% set second = special_close_time if special_close_time is string else '00:00:00' %}
+                {% set now_t = now().strftime('%H:%M:%S') %}
+                {% set program = special_program_on in [true, 'True', 'true'] %}
+                {% set before_second = second in ['00:00:00', '00:00', ''] or now_t < second %}
+                {% if program and before_second and now_t >= '12:00:00' %}
+                  {{ special_program_position | int(0) }}
+                {% else %}
+                  {{ night_position_configured | int(0) }}
+                {% endif %}
+          # Liegt inzwischen ein Notfall an, bleibt der Rollladen offen: weder
+          # erzwungenes Schließen noch Nacht-Schließen noch Zurückfahren
+          - condition: >-
+              {% set sensors = [emergency_sensors] if emergency_sensors is string else emergency_sensors %}
+              {{ sensors | select('is_state', 'on') | list | length == 0 }}
+          - if:
+              - "{{ wait.trigger is none }}"
+            then:
+              - if:
+                  - "{{ force_close }}"
+                  # Während der Pause wird auch nach Timeout nichts bewegt
+                  - "{{ not pause_now }}"
+                then:
+                  - if:
+                      - >-
+                        {{ not (state_attr(cover_entity, 'current_position') | int(-1) == 0
+                               and states(cover_entity) in ['open', 'closed']
+                               and not state_attr(cover_entity, 'assumed_state')) }}
+                    then:
+                      - action: cover.close_cover
+                        target:
+                          entity_id: !input cover
+            else:
+              - choose:
+                  # Fenster zu + Nachtmodus inzwischen aktiv → schließen statt restaurieren
+                  - conditions:
+                      - "{{ night_mode_on_now }}"
+                      - "{{ not pause_now }}"
+                    sequence:
+                      - if:
+                          - "{{ night_position | int(0) > 0 and state_attr(cover_entity, 'current_position') is not none }}"
+                        then:
+                          - condition: *night_position_allowed
+                          - action: cover.set_cover_position
+                            target:
+                              entity_id: !input cover
+                            data:
+                              position: "{{ night_position | int(0) }}"
+                        else:
+                          - if:
+                              - >-
+                                {{ not (state_attr(cover_entity, 'current_position') | int(-1) == 0
+                                       and states(cover_entity) in ['open', 'closed']
+                                       and not state_attr(cover_entity, 'assumed_state')) }}
+                            then:
+                              - action: cover.close_cover
+                                target:
+                                  entity_id: !input cover
+                  # Normalfall: Ausgangsposition wiederherstellen (nur wenn der
+                  # Snapshot existiert, kein Sturm aktiv ist und keine Pause läuft).
+                  # Existenz via expand
+                  # prüfen — der State einer Szene ist ihr letzter Aktivierungs-
+                  # Zeitstempel und steht bei nie aktivierten Szenen dauerhaft auf
+                  # 'unknown'; ein State-Check würde den ersten Restore für immer blockieren
+                  - conditions:
+                      - "{{ not storm_now }}"
+                      - "{{ not pause_now }}"
+                      - "{{ expand(reclose_scene) | count > 0 }}"
+                    sequence:
+                      - action: scene.turn_on
+                        target:
+                          entity_id: "{{ reclose_scene }}"
+                      # Restore ist eine Fremdbewegung: Beschattungs-Status freigeben,
+                      # damit der nächste Tick bei Bedarf frisch beschattet, statt die
+                      # Abweichung als manuellen Eingriff bis Tagesende zu sperren
+                      - if:
+                          - "{{ shading_status_helper is string and is_state(shading_status_helper, 'on') }}"
+                        then:
+                          - action: input_boolean.turn_off
+                            target:
+                              entity_id: "{{ shading_status_helper }}"
